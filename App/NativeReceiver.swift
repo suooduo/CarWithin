@@ -72,6 +72,7 @@ final class NativeReceiver {
     private let kove800XEY = Kove800XEYOutput()
     private let koveVideoSource = KoveVideoSourceLease()
     private let motorcyclePXC = CfmotoOutput(name: "motorcycle-pxc")
+    private let tianyingTS150C = TianyingTS150COutput()
     private let cfmoto5 = CfmotoOutput(name: "cfmoto5")
     private let cfmoto62 = CfmotoOutput(name: "cfmoto62")
     var onCfmotoState: ((String) -> Void)?
@@ -208,7 +209,14 @@ final class NativeReceiver {
                 let state: (String) -> Void = { [weak self] in self?.onMotorcycleState?($0) }
                 let log: (String) -> Void = { [weak self] in self?.log($0) }
                 let keyframe: () -> Void = { [weak self] in self?.requestKeyFrame(reason: "摩托车仪表解码恢复") }
-                if profile.transport == .kove800XEY {
+                if profile.transport == .tianyingTS150C {
+                    let source = configuration.tailingPhoneInfo
+                    let phone = TianyingTS150CProtocol.Phone(package: source?.package ?? Bundle.main.bundleIdentifier ?? "CarWithin",
+                        versionCode: source?.versionCode ?? 0, model: source?.model ?? "iPhone",
+                        systemVersion: source?.systemVersion ?? ProcessInfo.processInfo.operatingSystemVersionString)
+                    self.tianyingTS150C.start(localAddress: configuration.address, targetAddress: address, phone: phone,
+                        onState: state, onLog: log, requestKeyframe: keyframe)
+                } else if profile.transport == .kove800XEY {
                     self.kove800XEY.start(targetAddress: address.isEmpty ? profile.defaultAddress : address,
                                           width: profile.width, height: profile.height, onState: state, onLog: log, requestKeyframe: keyframe)
                 } else if profile.transport == .kove24 {
@@ -517,6 +525,7 @@ final class NativeReceiver {
         koveVideoSource.invalidate()
         motorcycle.stop()
         motorcyclePXC.stop()
+        tianyingTS150C.stop()
         cfmoto5.stop()
         cfmoto62.stop()
         tailing.stop()
@@ -690,7 +699,8 @@ final class NativeReceiver {
                         self.ninebot.append(data, codec: codec, keyframe: keyframe)
                     }
                     if let profile = configuration.motorcycleProfile {
-                        if profile.transport == .kove800XEY { self.kove800XEY.append(data, codec: codec, keyframe: keyframe) }
+                        if profile.transport == .tianyingTS150C { self.tianyingTS150C.append(data, codec: codec, keyframe: keyframe) }
+                        else if profile.transport == .kove800XEY { self.kove800XEY.append(data, codec: codec, keyframe: keyframe) }
                         else if profile.transport == .kove24 { self.kove24.append(data, codec: codec, keyframe: keyframe) }
                         else if profile.transport == .easyConn { self.motorcyclePXC.append(data, codec: codec, keyframe: keyframe) }
                         else if profile.transport != .kove450RRH264 || self.koveVideoSource.accepts(media.videoSourceID) {

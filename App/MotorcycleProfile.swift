@@ -8,13 +8,14 @@ enum MotorcycleProfile: String, CaseIterable {
 
     case kove650, qjSaisai600RS, cfmoto500SR, vogeSR150C, kove800XEasyConn, kove800XTravel24, kove450R, kove450RR, kove450RRHighPerf
 
-    case kove800XHard
+    case kove800XHard, tianyingTS150C
 
-    enum Transport { case easyConn, yunmo, thinkerRide, shouqu, erya, kove24, kove450RRH264, kove800XEY }
+    enum Transport { case easyConn, yunmo, thinkerRide, shouqu, erya, kove24, kove450RRH264, kove800XEY, tianyingTS150C }
     var transport: Transport {
         switch self {
         case .koveInstrument, .kove650, .kove450RR: return .erya
         case .kove800XHard: return .kove800XEY
+        case .tianyingTS150C: return .tianyingTS150C
         case .kove800XTravel24: return .kove24
         case .kove450RRManIsland2: return .kove450RRH264
         case .shouqu, .shouqu5, .shouqu62, .shouqu5JPEG: return .shouqu
@@ -38,7 +39,8 @@ enum MotorcycleProfile: String, CaseIterable {
             .cfmoto500SR: "春风 500SR", .vogeSR150C: "无极 SR150C",
             .kove800XHard: "凯越 800X 硬汉", .kove800XEasyConn: "凯越 800X（23 款旅行版）", .kove800XTravel24: "凯越 800X（24 款旅行版）",
             .kove450R: "凯越 450R（曼岛一代）", .kove450RR: "凯越 450RR（曼岛二代）",
-            .kove450RRHighPerf: "凯越 450RR 高性能版", .kove450RRManIsland2: "凯越 450RR 曼岛Ⅱ"]
+            .kove450RRHighPerf: "凯越 450RR 高性能版", .kove450RRManIsland2: "凯越 450RR 曼岛Ⅱ",
+            .tianyingTS150C: "天鹰 TS150C"]
         return CWL(names[self]!)
     }
     var menuTitle: String { self == .shouqu || self == .kove625X || self == .ns150gx25 ? title : title + CWL("（实验）") }
@@ -81,6 +83,7 @@ enum MotorcycleProfile: String, CaseIterable {
         if shouquVideoSize != nil { return CWL("H.264 · 跟随仪表尺寸") }
         if self == .kove650 { return "ITY · H.264 · 1280×640 · 25 FPS" }
         switch transport {
+        case .tianyingTS150C: return CWL("EasyConn / PXC · 实车待验证")
         case .kove800XEY: return "592×800 · H.264 · 30 FPS"
         case .kove450RRH264: return CWL("640×352 · H.264 · 目标 30 FPS · 原厂仪表")
         case .erya: return CWL("Erya · JPEG · 目标 10 FPS · 尺寸由仪表协商")
@@ -92,6 +95,9 @@ enum MotorcycleProfile: String, CaseIterable {
         }
     }
     var instructions: String {
+        if self == .tianyingTS150C {
+            return CWL("停车后加入仪表 Wi-Fi，打开仪表的手机互联页面，退出原厂天鹰机车 App，再在 CarWithin 启动投屏。首次验证时保持 CarWithin 在前台。")
+        }
         if self == .kove800XHard { return CWL("加入仪表 Wi-Fi 后启动 CarPlay，再按仪表 ESC 键进入投屏页。使用 iPhone 操作，声音由 iPhone 或蓝牙设备输出。") }
         if self == .kove450RRManIsland2 {
             return CWL("请停车并退出凯越官方 App，加入仪表 Wi-Fi，在仪表打开互联页面后启动 CarPlay。默认 IP 为 192.168.13.1，视频端口为 11111，控制端口为 11113。请使用 iPhone 操作，声音由 iPhone 或蓝牙设备输出。如投屏异常中断，请重新启动 CarPlay。")

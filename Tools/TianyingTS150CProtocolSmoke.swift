@@ -1,0 +1,86 @@
+import Foundation
+
+private typealias Wire = TianyingTS150CProtocol
+
+@main
+enum TianyingTS150CProtocolSmoke {
+    static func main() throws {
+        try clock()
+        try control()
+        try media()
+        reconnect()
+        print("Tianying TS150C: clock, control, media and retry fixtures passed")
+    }
+
+    private static func clock() throws {
+        let now = Date(timeIntervalSince1970: 1_767_225_600.125)
+        let zone = TimeZone(identifier: "Asia/Shanghai")!
+        let noPeer = try TailingProtocol.object(Wire.timePayload(peer: nil, now: now, zone: zone))
+        precondition((noPeer["time"] as? Int64) == 1_767_225_600_125)
+        precondition((noPeer["currentTime"] as? Int64) == 1_767_254_400_125)
+        precondition((noPeer["currentTimeZone"] as? String) == "Asia/Shanghai")
+        precondition(noPeer["dateTime"] == nil)
+
+        for (channel, expected) in [(21343, "01.01.2026 08:00:00:125"),
+                                    (21312, "01:01:2026 08:00:00:125"), (21313, "01:01:2026 08:00:00:125")] {
+            let identity = try Wire.Peer(TailingProtocol.json(["HUID": "test", "channel": channel, "supportSyncCorrectTime": true]))
+            let payload = try TailingProtocol.object(Wire.timePayload(peer: identity, now: now, zone: zone))
+            precondition((payload["dateTime"] as? String) == expected)
+        }
+        let summer = Date(timeIntervalSince1970: 1_782_864_000)
+        let dstZone = TimeZone(identifier: "America/New_York")!
+        let dst = try TailingProtocol.object(Wire.timePayload(peer: nil, now: summer, zone: dstZone))
+        precondition((dst["currentTime"] as? Int64) == 1_782_849_600_000)
+    }
+
+    private static func control() throws {
+        let packet = try Wire.controlReply(to: .init(command: 0x00020000, identifier: 0x12345678, payload: Data([1, 2])))
+        precondition(packet == Data([1, 0, 2, 0, 18, 0, 0, 0, 19, 0, 2, 0, 0x78, 0x56, 0x34, 0x12, 1, 2]))
+        let time = try Wire.controlReply(to: .init(command: 0x00010450, identifier: 9, payload: Data()))
+        precondition(time.uint32LE(0) == 0x00010451 && time.uint32LE(12) == 0)
+        let positive = try Wire.probeAccepted(.init(command: 0x70000011, identifier: 0, payload: Data(#"{"status":"true"}"#.utf8)))
+        let negative = try Wire.probeAccepted(.init(command: 0x70000011, identifier: 0, payload: Data(#"{"status":false}"#.utf8)))
+        precondition(positive && !negative)
+    }
+
+    private static func media() throws {
+        var request = Data([0x21, 0x03, 0xe3, 0x01])  // 801 × 483
+        request.appendLE(UInt32(0))
+        request.appendLE(UInt32(2))
+        request.appendLE(UInt32(2))
+        request.append(Data(repeating: 0, count: 16))
+        request.append(Data([1, 2, 3]).base64EncodedData())
+        let pull = try Wire.Media(request)
+        precondition(pull.pullsFrames && pull.encodingFPS == 25 && pull.bitrate == 3_000_000)
+        precondition(pull.reply == Data([2, 0, 0, 0, 0x20, 0x03, 0xe0, 0x01]))
+        precondition(pull.signature == Data([1, 2, 3]))
+
+        request[4] = 24
+        request[29] = 1
+        let push = try Wire.Media(request)
+        precondition(!push.pullsFrames && push.encodingFPS == 24 && push.reply == pull.reply + Data([1]))
+        mustFail { _ = try Wire.Media(request.prefix(32)) }
+        request[8] = 4
+        mustFail { _ = try Wire.Media(request) }
+        mustFail { _ = try Wire.Media(Data(repeating: 0, count: 23)) }
+        mustFail { _ = try Wire.extendedMediaReply(Data(#"{"supportFunction":1}"#.utf8)) }
+        let extensionReply = try Wire.extendedMediaReply(Data(#"{"supportFunction":0}"#.utf8))
+        precondition(extensionReply == Data(#"{"supportFunction":0}"#.utf8))
+        let video = try TailingProtocol.h264(Data([0, 0, 0, 1, 0x65]), includePrefix: false)
+        precondition(video == Data([5, 0, 0, 0, 0, 0, 0, 1, 0x65]))
+    }
+
+    private static func mustFail(_ action: () throws -> Void) {
+        do { try action(); preconditionFailure("expected rejection") } catch {}
+    }
+
+    private static func reconnect() {
+        var backoff = Wire.Reconnect()
+        precondition(backoff.nextDelay() == 1.5)
+        precondition(backoff.nextDelay() == 3)
+        precondition(backoff.nextDelay() == 5)
+        precondition(backoff.nextDelay() == nil && backoff.attempts == 3)
+        backoff.sentFirstFrame()
+        precondition(backoff.attempts == 0 && backoff.nextDelay() == 1.5)
+    }
+}

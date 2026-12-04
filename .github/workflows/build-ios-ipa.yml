@@ -1,0 +1,64 @@
+name: Build iOS IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      TDS_BUNDLE_IDENTIFIER: com.hanlinzhou.SameDeviceCarPlayPoC
+
+    steps:
+      - name: Check out CarWithin
+        id: checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Build for iPhone with Xcode
+        shell: bash
+        run: |
+          xcodebuild -version
+          python3 Tools/generate_project.py
+          xcodebuild -project TDSCarKit.xcodeproj -scheme TDSCarKit \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/CarWithinDerivedData" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' build
+
+      - name: Package the unsigned IPA
+        shell: bash
+        run: |
+          app="$RUNNER_TEMP/CarWithinDerivedData/Build/Products/Release-iphoneos/TDSCarKit.app"
+          info="$app/Info.plist"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$info")
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info")
+          build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info")
+          test -f "$app/$executable"
+
+          stage="$RUNNER_TEMP/carwithin-ipa-stage"
+          output="$RUNNER_TEMP/carwithin-ipa"
+          archive="CarWithin-${version}-${build}-TS150C-unsigned.ipa"
+          mkdir -p "$stage/Payload" "$output"
+          ditto "$app" "$stage/Payload/TDSCarKit.app"
+          ditto -c -k --keepParent "$stage/Payload" "$output/$archive"
+          unzip -tq "$output/$archive"
+          (cd "$output" && shasum -a 256 "$archive" > "$archive.sha256")
+
+      - name: Upload the IPA and SHA-256 checksum
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: CarWithin-TS150C-unsigned
+          path: ${{ runner.temp }}/carwithin-ipa/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+      - name: Run TS150C protocol and TCP loopback tests
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        shell: bash
+        run: bash Tools/test_tianying_ts150c.sh

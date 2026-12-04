@@ -1,0 +1,327 @@
+import Foundation
+
+/// One TS150C attempt. A fresh instance owns all sockets and protocol state after a disconnect.
+final class TianyingTS150CConnection: @unchecked Sendable {
+    private typealias Wire = TianyingTS150CProtocol
+    struct Ports {
+        var control: UInt16 = 10922
+        var media: UInt16 = 10921
+        var video: UInt16 = 10920
+        var probe: UInt16 = 10930
+    }
+
+    private let localIP: String
+    private let targetIP: String
+    private let phone: Wire.Phone
+    private let ports: Ports
+    private let identity: TailingIdentity
+    private let log: (String) -> Void
+    private let condition = NSCondition()
+    private var sockets: [TailingSocket] = []
+    private var closed = false
+    private var failure: Error?
+    private var identitySocket: TailingSocket?
+    private var reverse: TailingSocket?
+    private var reverseReady = false
+    private var mediaSocket: TailingSocket?
+    private var video: TailingSocket?
+    private var peer: Wire.Peer?
+    private var media: Wire.Media?
+    private var started = false
+    private var timeReplied = false
+    private var pulls = 0
+
+    init(localIP: String, targetIP: String, phone: TianyingTS150CProtocol.Phone, ports: Ports = Ports(),
+         identity: TailingIdentity, log: @escaping (String) -> Void) {
+        self.localIP = localIP
+        self.targetIP = targetIP
+        self.phone = phone
+        self.ports = ports
+        self.identity = identity
+        self.log = log
+    }
+
+    func start(timeout: TimeInterval = TianyingTS150CProtocol.handshakeTimeout) throws -> TianyingTS150CProtocol.Media {
+        let listeners = try [ports.control, ports.media, ports.video].map { port in
+            let socket = try track(TailingSocket.create())
+            try socket.listen(localIP: localIP, port: port)
+            return (port, socket)
+        }
+        for (port, socket) in listeners {
+            DispatchQueue.global(qos: .userInitiated).async { [self] in accept(socket, port: port) }
+        }
+        log("监听 TCP \(ports.control)/\(ports.media)/\(ports.video)，探测 \(targetIP):\(ports.probe)")
+        try probe()
+        return try condition.withLock {
+            let deadline = Date().addingTimeInterval(timeout)
+            while true {
+                try checkLocked()
+                if let media, peer != nil, reverseReady, started, video != nil { return media }
+                guard condition.wait(until: deadline) else {
+                    throw TailingError.timeout("天鹰仪表协商：身份=\(peer != nil)，P2C=\(reverseReady)，时间应答=\(timeReplied)，媒体配置=\(media != nil)，开流=\(started)，视频=\(video != nil)")
+                }
+            }
+        }
+    }
+
+    private func probe() throws {
+        let socket = try track(TailingSocket.create())
+        defer { release(socket) }
+        try socket.connect(localIP: localIP, remoteIP: targetIP, port: ports.probe)
+        let request = try TailingProtocol.json(["phoneType": "Android", "packageName": phone.package])
+        try socket.write(TailingProtocol.control(Wire.Control.probe, payload: request))
+        let reply = try TailingProtocol.readControl { try socket.readExactly($0, timeout: 3) }
+        guard try Wire.probeAccepted(reply) else { throw Wire.Unsupported.mode("仪表拒绝投屏探测") }
+        log("仪表确认探测 0x70000011，等待回连")
+    }
+
+    private func accept(_ listener: TailingSocket, port: UInt16) {
+        do {
+            while true {
+                let socket = try track(listener.accept(remoteIP: targetIP))
+                DispatchQueue.global(qos: .userInitiated).async { [self] in serve(socket, port: port) }
+            }
+        } catch { close(error) }
+    }
+
+    private func serve(_ socket: TailingSocket, port: UInt16) {
+        defer { release(socket) }
+        do {
+            if port == ports.control { try serveControl(socket) }
+            else if port == ports.media { try serveMedia(socket) }
+            else { try serveVideo(socket) }
+        } catch {
+            let essential = condition.withLock {
+                identitySocket === socket || reverse === socket || mediaSocket === socket || video === socket
+            }
+            if essential || error is Wire.Unsupported {
+                close(TailingError.channel("天鹰 TCP\(port)", error))
+            } else if !condition.withLock({ closed }) {
+                log("TCP\(port) 通道在就绪前结束：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func serveControl(_ socket: TailingSocket) throws {
+        let first = try readControl(socket)
+        switch first.command {
+        case Wire.Control.c2p:
+            try socket.write(Wire.controlReply(to: first))
+            log("C2P 通道已应答 0x00010001")
+        case Wire.Control.p2c:
+            guard reserve(socket, in: \.reverse) else { return }
+            try socket.write(Wire.controlReply(to: first))
+            condition.withLock { reverseReady = true; condition.broadcast() }
+            log("P2C 通道已应答 0x00020001")
+            try sendHeartbeats(socket)
+            return
+        default:
+            throw Wire.Unsupported.mode(String(format: "未识别的首个控制命令 0x%08x", first.command))
+        }
+        while true {
+            let request = try readControl(socket)
+            switch request.command {
+            case Wire.Control.clientInfo:
+                let incoming = try Wire.Peer(request.payload)
+                let payload = try TailingProtocol.json([
+                    "pxcVersion": "1.0.2", "phoneUUID": identity.phoneID, "phoneBrand": "Apple",
+                    "phoneModel": phone.model, "phoneOsVersion": phone.systemVersion, "phoneOs": "iOS",
+                    "package": phone.package, "versionCode": phone.versionCode, "token": 0,
+                    "pubkey": try identity.publicKey().base64EncodedString(),
+                    "encryptedHUID": try identity.sign(incoming.huid).base64EncodedString(),
+                    "bluetoothName": "CarWithin", "supportH264IFrame": true,
+                    "supportFunction": 0, "appVersionFingerPrint": "carwithin"
+                ])
+                try condition.withLock {
+                    try checkLocked()
+                    guard peer == nil || peer?.huid == incoming.huid else {
+                        throw Wire.Unsupported.mode("会话内仪表身份发生变化")
+                    }
+                    try socket.write(Wire.controlReply(to: request, payload: payload), timeout: 1)
+                    peer = incoming
+                    identitySocket = socket
+                    condition.broadcast()
+                }
+                log("已发出本机 PXC 身份，等待仪表媒体身份回显")
+            case Wire.Control.queryTime:
+                let current = condition.withLock { peer }
+                let body = try Wire.timePayload(peer: current)
+                try socket.write(Wire.controlReply(to: request, payload: body))
+                condition.withLock { timeReplied = true }
+                log("时间查询 0x00010450 → 0x00010451")
+            case Wire.Control.heartbeat:
+                try socket.write(Wire.controlReply(to: request))
+            case Wire.Control.checkSerial:
+                throw Wire.Unsupported.mode("仪表请求 SN 激活，需原厂成功会话确认")
+            case Wire.Control.enableEncryption:
+                throw Wire.Unsupported.mode("仪表要求建立加密 PXC 通道")
+            default:
+                log(String(format: "待核实控制命令 0x%08x（%d 字节）", request.command, request.payload.count))
+            }
+        }
+    }
+
+    private func sendHeartbeats(_ socket: TailingSocket) throws {
+        while true {
+            let deadline = Date().addingTimeInterval(Wire.heartbeatInterval)
+            try condition.withLock {
+                while Date() < deadline && !closed { _ = condition.wait(until: deadline) }
+                try checkLocked()
+            }
+            try socket.write(TailingProtocol.control(Wire.Control.heartbeat))
+            let response = try readControl(socket)
+            guard response.command == Wire.Control.heartbeat + 1 else {
+                throw Wire.Unsupported.mode("P2C 心跳未收到 0x70000001")
+            }
+        }
+    }
+
+    private func readControl(_ socket: TailingSocket) throws -> TailingProtocol.Control {
+        try TailingProtocol.readControl { try socket.readExactly($0, timeout: Wire.receiveTimeout) }
+    }
+
+    private func serveMedia(_ socket: TailingSocket) throws {
+        var request = try readAuxiliary(socket)
+        guard request.command == Wire.Auxiliary.configure || request.command == Wire.Auxiliary.version else {
+            throw Wire.Unsupported.mode("首个媒体控制命令 \(request.command)")
+        }
+        guard reserve(socket, in: \.mediaSocket) else { return }
+        while true {
+            guard request.token == 0 else { throw Wire.Unsupported.mode("媒体使用非零会话令牌") }
+            let body: Data
+            switch request.command {
+            case Wire.Auxiliary.configure:
+                let configuration = try Wire.Media(request.payload)
+                let (current, previous) = condition.withLock { (peer, media) }
+                guard let current else { throw TailingError.protocolFailure("媒体配置先于 C2P 身份交换") }
+                try identity.verify(configuration.signature, huid: current.huid)
+                guard previous == nil || previous == configuration else {
+                    throw TailingError.protocolFailure("会话内媒体配置改变，需重新协商")
+                }
+                // Keep state publication and the reply ordered across the three sockets.
+                try condition.withLock {
+                    try checkLocked()
+                    try socket.write(TailingProtocol.auxiliary(Wire.Auxiliary.configure + 1, payload: configuration.reply), timeout: 1)
+                    media = configuration
+                    condition.broadcast()
+                }
+                log("已验证媒体身份并回应配置 \(configuration.width)×\(configuration.height)，仪表帧率字段 \(configuration.requestedFPS)")
+                request = try readAuxiliary(socket)
+                continue
+            case Wire.Auxiliary.version:
+                var version = Data()
+                version.appendLE(UInt32(5002))
+                version.appendLE(UInt32(1))
+                body = version
+            case Wire.Auxiliary.heartbeat:
+                body = Data()
+            case Wire.Auxiliary.extend:
+                body = try Wire.extendedMediaReply(request.payload)
+            case Wire.Auxiliary.start:
+                guard condition.withLock({ media != nil }) else { throw TailingError.protocolFailure("媒体配置前收到开流") }
+                try socket.write(TailingProtocol.auxiliary(Wire.Auxiliary.start + 1))
+                condition.withLock { started = true; condition.broadcast() }
+                log("媒体开流已应答 113")
+                request = try readAuxiliary(socket)
+                continue
+            default:
+                throw Wire.Unsupported.mode("媒体控制命令 \(request.command)")
+            }
+            try socket.write(TailingProtocol.auxiliary(request.command + 1, payload: body))
+            request = try readAuxiliary(socket)
+        }
+    }
+
+    private func serveVideo(_ socket: TailingSocket) throws {
+        let configuration = try condition.withLock {
+            try checkLocked()
+            guard let media, video == nil else { throw TailingError.protocolFailure("视频通道早于媒体配置或重复回连") }
+            video = socket
+            condition.broadcast()
+            return media
+        }
+        log("视频通道就绪 · \(configuration.pullsFrames ? "逐帧拉取" : "按帧率发送")")
+        if !configuration.pullsFrames {
+            _ = try socket.readExactly(1, waitForFirstByte: true)
+            throw Wire.Unsupported.mode("推流视频通道收到了仪表数据")
+        }
+        while true {
+            let request = try readAuxiliary(socket)
+            guard request.command == Wire.Auxiliary.next, request.token == 0,
+                  request.payload.isEmpty || (request.payload.count == 2 && request.payload.allSatisfy({ $0 == 0 })) else {
+                throw Wire.Unsupported.mode("视频拉帧命令、令牌或附加字段")
+            }
+            try condition.withLock {
+                try checkLocked()
+                guard pulls < 16 else { throw TailingError.protocolFailure("待回复视频请求过多") }
+                pulls += 1
+                condition.broadcast()
+            }
+        }
+    }
+
+    private func readAuxiliary(_ socket: TailingSocket) throws -> TailingProtocol.Auxiliary {
+        try TailingProtocol.readAuxiliary { try socket.readExactly($0, timeout: Wire.receiveTimeout) }
+    }
+
+    func waitForPull(timeout: TimeInterval = TianyingTS150CProtocol.receiveTimeout) throws {
+        try condition.withLock {
+            let deadline = Date().addingTimeInterval(timeout)
+            while pulls == 0 && !closed {
+                guard condition.wait(until: deadline) else { throw TailingError.timeout("等待仪表拉帧") }
+            }
+            try checkLocked()
+            pulls -= 1
+        }
+    }
+
+    func sendVideo(_ frame: Data?) throws {
+        let socket = try condition.withLock {
+            try checkLocked()
+            guard let video, started else { throw TailingError.closed }
+            return video
+        }
+        let packet = try frame.map { try TailingProtocol.h264($0, includePrefix: false) }
+            ?? Data(repeating: 0, count: 4)
+        try socket.write(packet)
+    }
+
+    func checkHealth() throws { try condition.withLock { try checkLocked() } }
+
+    private func checkLocked() throws {
+        if let failure { throw failure }
+        if closed { throw TailingError.closed }
+    }
+
+    private func reserve(_ socket: TailingSocket, in slot: ReferenceWritableKeyPath<TianyingTS150CConnection, TailingSocket?>) -> Bool {
+        condition.withLock {
+            guard !closed, self[keyPath: slot] == nil else { return false }
+            self[keyPath: slot] = socket
+            condition.broadcast()
+            return true
+        }
+    }
+
+    private func track(_ socket: TailingSocket) throws -> TailingSocket {
+        try condition.withLock { try checkLocked(); sockets.append(socket) }
+        return socket
+    }
+
+    private func release(_ socket: TailingSocket) {
+        socket.close()
+        condition.withLock { sockets.removeAll { $0 === socket } }
+    }
+
+    func close(_ error: Error? = nil) {
+        let active = condition.withLock { () -> [TailingSocket] in
+            guard !closed else { return [] }
+            closed = true
+            failure = error
+            let active = sockets
+            sockets.removeAll()
+            condition.broadcast()
+            return active
+        }
+        active.forEach { $0.close() }
+    }
+}

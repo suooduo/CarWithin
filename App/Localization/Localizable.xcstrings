@@ -14357,6 +14357,30 @@
         }
       }
     },
+    "天鹰" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Tianying" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "天鹰" } }
+      }
+    },
+    "天鹰 TS150C" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Tianying TS150C" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "天鹰 TS150C" } }
+      }
+    },
+    "EasyConn / PXC · 实车待验证" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "EasyConn / PXC · Real-bike testing pending" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "EasyConn / PXC · 实车待验证" } }
+      }
+    },
+    "停车后加入仪表 Wi-Fi，打开仪表的手机互联页面，退出原厂天鹰机车 App，再在 CarWithin 启动投屏。首次验证时保持 CarWithin 在前台。" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "While parked, join the instrument Wi-Fi, open its phone projection page, and quit the official Tianying app. Start projection in CarWithin and keep it in the foreground for the first test." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "停车后加入仪表 Wi-Fi，打开仪表的手机互联页面，退出原厂天鹰机车 App，再在 CarWithin 启动投屏。首次验证时保持 CarWithin 在前台。" } }
+      }
+    },
     "春风 700MT-ADV" : {
       "localizations" : {
         "en" : {
