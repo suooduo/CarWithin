@@ -18,12 +18,32 @@ CarWithin 公开 `xmz28/CarWithin` 的 `65c7096` 是本次开发基线。该仓�
 
 原厂 Flutter 的 `startPXC` 在 `classes6.dex` 进入 `com.btcl.tianying.MainActivity`，调用 `EcManager.startPXC` 和 `DisplayService.startListen`，确认 Java SDK 路径有实际应用入口。APK 还包含 `libEPSDK.so`、`libJNICodec.so`、`libhud_protocol.so` 等原生库。已检查 arm64 库的 JNI 和符号，确认 `libEPSDK.so` 含独立 EasyConn 配置与连接实现，`libJNICodec.so` 含编码器入口。静态存在只能确认 APK 打包了这些路径。当前证据不足以确定原厂 App 在 TS150C 上何时走 Java、原生、TLS 或 MCU 路径，以及实际认证回调、密钥来源、仪表功能位和切镜像指令。应用内部分 SDK 的身份日志含敏感标识，本次报告只记录字段结构。
 
+## 原厂手机投屏与 Apple CarPlay
+
+复查了同一份 APK 的 11 个 DEX 字符串表、各架构原生库中的相关标记，以及 `assets/pxc_rv.zip` 和内嵌主题包。可追溯的天鹰应用入口是 `startPXC`、`openNavigation` 和 `openMirrorControl`。`openNavigation` 打开 EasyConn 的 `EcActivity`，镜像入口在 PXC 连接后调用 `requestMirrorProjection`，SDK 获取 Android `MediaProjection` 权限并创建虚拟显示。`DisplayService` 的投屏入口还读取 EasyConn Wi-Fi 开关。此前仪表实车日志里的 `0x70000011` 和 `10922/10921` 回连也符合这条 PXC 路径。天鹰官网的 27 款 TS150C 配置表列有「手机投屏」。[天鹰官方配置](https://tymotor.cc/aspx/main/product.aspx?id=131)
+
+`classes7.dex` 的 `EPTypes.EPProductType` 定义了 `EP_PRODUCT_TYPE_REVERSE_CARPLAY = 1`。`EPSDKConfig.productType` 默认是 `0`，可定位的 `EcMcuManager.init` 把默认配置传给 `EPSDK.initialize`，天鹰应用入口未发现切换到 `1` 的调用。检出的 `enterCarPlayMode`、`exitCarPlayMode` 等名称属于地图 SDK 渲染路径。`classes2.dex` 另有 AirPlay 连接能力常量，静态证据未确认该仪表宣告或启用了这些能力。APK 复查未找出可归到 TS150C 的原生 CarPlay 配对、iAP2 和投屏链路。
+
+CarWithin 当前在 iPhone 上启动本机 CarPlay，接收画面并通过 PXC/EasyConn 将 H.264 发送到仪表。协议与 TCP 回环测试已通过，实车出画待验证。仪表固件是否另带原生 CarPlay 需独立确认。停车后先停止 CarWithin 并退出两个 App，在仪表开启配对，用 iPhone 的 **设置 → 通用 → CarPlay 车载** 检查该仪表能否直接配对并实际启动 CarPlay。[Apple 配对说明](https://support.apple.com/en-ie/108415)
+
+## 第二轮协议复核
+
+原有实车日志已经证明 iPhone 本机一侧完成 CarPlay iAP2 认证、会话建立和 H.264 收帧。该次测试用春风档驱动天鹰仪表，对端只走到探测、`10922` 控制连接和 `10921` 媒体回连。TS150C 自报 PXC 1.0.2、频道 `21343`、`transportType=2`、`supportConnect=768`、`supportFunction=128`。APK 将 `768` 定义为 Android Wi-Fi 与 iPhone Wi-Fi 能力之和，`128` 则是 Wi-Fi 二维码连接能力。新档位的身份应答只回显已核实的 `128` 位，仍使用 CarWithin 自己的身份。[实车日志](chatgpt-conversation://6b115a7c-c68c-83e8-8469-bb66fb8f6f79)
+
+| 第二轮对照 | 原厂行为和天鹰档处理 |
+| --- | --- |
+| 控制通道 | `ReceiveCmdProcessor` 对 `0x10460` 仪表信息和 `0x10470` 支持命令回空应答，`ServerCtrlExecuteThread` 对未注册命令回 `0x80000010`。天鹰档补齐两类应答，P2C 也会在空闲时发送 APK 的 `0x00000000` 探测与心跳。`0x10450 → 0x10451` 校时沿用第一轮逐字段对照。 |
+| 媒体连接 | `MediaProjectService.addControlThread` 在收到采集配置后才登记媒体连接。可先在一个 TCP 上查版本，再到另一连接协商。天鹰档按此延迟占用。Java 明文媒体处理器忽略传入的头部令牌，`AbstractSocket.sendData` 固定回零。RSA 身份回显错误仍拒绝，并返回 `0x7f03 VerifyFail`。 |
+| 扩展和视频 | `96 → 97` 普通分支回显扩展标志，有 `viewAreaConfig` 时按 APK 返回 `state=0`。电影模式会切换数据与时间戳格式，运行时单独报出。普通 `114` 首包可以带主显示编号和帧计数，后续附加数据可忽略。天鹰档在编码器初始化成功后才发送 `113`，失败回 `0x7f01`。 |
+
+`EcSdkManager.triggerMirror` 的 `0x20590` 需要仪表设置 `0x40000000` 能力位。现有 TS150C 日志只报告 `128`，未证实需要该指令。当前仍缺原厂在这块仪表上的成功协商与出画包，无法确认实车所选的尺寸、编码、认证与扩展分支，也无法仅靠模拟仪表确认出画。修订后的测试用例覆盖分开的媒体查询／配置连接、非零输入头部令牌、控制协商应答、媒体扩展、认证拒绝和编码器初始化失败，并用 VideoToolbox 真实产生含 SPS、PPS 和 IDR 的 H.264 首帧验证 TCP 推送与拉取。
+
 ## 验证与构建
 
 - Swift 6.2.4 已执行协议单测，覆盖时间应答、探测、控制帧、媒体参数与视频打包，以及重连退避和重置。
-- macOS 26 Intel 构建机已通过 `bash Tools/test_tianying_ts150c.sh`，用真实 TCP 回环和 Security.framework 测试通道建立、RSA 握手、独立 C2P 时间查询、媒体配置、P2C 心跳、超时、无效媒体身份、视频拉帧，以及断线后新会话推帧。此前 Windows 上的内存模拟也通过。
+- 第一轮 macOS 26 Intel 构建机已通过 `bash Tools/test_tianying_ts150c.sh`，用真实 TCP 回环和 Security.framework 测试通道建立、RSA 握手、独立 C2P 时间查询、媒体配置、P2C 心跳、超时、无效媒体身份、视频拉帧，以及断线后新会话推帧。此前 Windows 上的内存模拟也通过。
 - 所有 iOS App Swift 源码、测试的语法检查、Xcode 工程和本地化资源检查已通过。`PxcConnection`、`CfmotoOutput` 和现有套接字及身份实现与基线逐字一致，旧 6.2 寸代码和输出编号回归检查通过。
-- GitHub Actions 已用 Xcode 26.6 构建 `CarWithin-1.0.9-21-TS150C-unsigned.ipa`。本地核对了 SHA-256、ZIP 完整性、arm64 可执行文件和小组件。最低安装版本为 iOS 16.0。iPhone 安装需另行签名，本机 CarPlay 需要有效配件身份。iPhone 上的编解码、身份持久化和仪表实际出画仍需实测。[通过的构建与测试](https://github.com/suooduo/CarWithin/actions/runs/47257204115)
+- GitHub Actions 已用 Xcode 26.6 构建第一轮 `CarWithin-1.0.9-21-TS150C-unsigned.ipa`。本地核对了 SHA-256、ZIP 完整性、arm64 可执行文件和小组件。最低安装版本为 iOS 16.0。iPhone 安装需另行签名，本机 CarPlay 需要有效配件身份。iPhone 上的编解码、身份持久化和仪表实际出画仍需实测。[第一轮构建与测试](https://github.com/suooduo/CarWithin/actions/runs/47257204115)
 - 重新打包可在 Fork 的 **Actions → Build iOS IPA → Run workflow** 启动。构建成功后从运行页的 **Artifacts** 下载 `CarWithin-TS150C-unsigned`。GitHub 构建机有 `macos-26` 和 `macos-26-intel` 两个选项，IPA 的目标均为 arm64 iPhone。
 
 ## 选择与首次实测

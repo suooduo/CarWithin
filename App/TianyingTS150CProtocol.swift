@@ -33,9 +33,13 @@ enum TianyingTS150CProtocol {
         static let clientInfo: UInt32 = 0x00010010
         static let checkSerial: UInt32 = 0x000103e0
         static let queryTime: UInt32 = 0x00010450
+        static let carInfo: UInt32 = 0x00010460
+        static let carCommands: UInt32 = 0x00010470
         static let enableEncryption: UInt32 = 0x000107c0
+        static let idleProbe: UInt32 = 0
         static let heartbeat: UInt32 = 0x70000000
         static let probe: UInt32 = 0x70000010
+        static let unsupported: UInt32 = 0x80000010
     }
 
     enum Auxiliary {
@@ -45,6 +49,9 @@ enum TianyingTS150CProtocol {
         static let extend: UInt16 = 96
         static let start: UInt16 = 112
         static let next: UInt16 = 114
+        static let error: UInt16 = 0x7f01
+        static let unsupported: UInt16 = 0x7f02
+        static let unauthorized: UInt16 = 0x7f03
     }
 
     enum Unsupported: LocalizedError {
@@ -58,6 +65,7 @@ enum TianyingTS150CProtocol {
         let huid: String
         let channel: String?
         let syncCorrectTime: Bool
+        let wifiQRCapability: UInt32
 
         init(_ payload: Data) throws {
             let object = try TailingProtocol.object(payload)
@@ -68,6 +76,9 @@ enum TianyingTS150CProtocol {
             channel = object["channel"].map { String(describing: $0) }
             syncCorrectTime = (object["supportSyncCorrectTime"] as? Bool)
                 ?? ((object["supportSyncCorrectTime"] as? String)?.lowercased() == "true")
+            // ECP_SUPPORT_FUNCTION_WIFI_QR_CONNECT is the bit seen on TS150C. Echo the
+            // transport capability for the Wi-Fi path already in use; other bits need evidence.
+            wifiQRCapability = ((object["supportFunction"] as? NSNumber)?.uint32Value ?? 0) & 128
         }
     }
 
@@ -115,27 +126,23 @@ enum TianyingTS150CProtocol {
             guard data.count >= 24 else { throw TailingError.protocolFailure("天鹰媒体配置不足 24 字节") }
             let width = Int(data.uint16LE(0)), height = Int(data.uint16LE(2))
             let fps = Int(data.uint32LE(4)), encoder = data.uint32LE(8), bitrate = Int(data.uint32LE(20))
-            guard (240...1920).contains(width), (240...1920).contains(height), min(width, height) <= 1080,
+            guard (16...1920).contains(width), (16...1920).contains(height), min(width, height) <= 1080,
                   (0...60).contains(fps), bitrate <= 16_000_000 else {
                 throw Unsupported.mode("媒体尺寸、帧率或码率超出 CarWithin 支持范围")
             }
             guard encoder == 2 else { throw Unsupported.mode("仪表请求编码 \(encoder)，当前实验档支持 H.264（2）") }
-            guard data.count == 24 || data.count >= 32 else {
-                throw TailingError.protocolFailure("天鹰媒体扩展头长度不完整")
-            }
+            guard data.count > 32 else { throw Unsupported.mode("未收到明文 PXC 媒体身份回显") }
             let index = data.startIndex
-            guard data.count < 32 || (data[index + 27] == 0 && data[index + 26] <= 2) else {
+            guard data[index + 27] == 0 && data[index + 26] <= 2 else {
                 throw Unsupported.mode("多屏或特殊形状媒体配置")
             }
             self.width = width & ~15
             self.height = height & ~15
             requestedFPS = fps
             self.bitrate = bitrate == 0 ? 3_000_000 : bitrate
-            extensionFlag = data.count >= 32 ? data[index + 29] : 0
-            guard data.count > 32, let signature = Data(base64Encoded: Data(data.dropFirst(32))) else {
-                throw Unsupported.mode("未收到明文 PXC 媒体身份回显")
-            }
-            self.signature = signature
+            extensionFlag = data[index + 29]
+            let encoded = String(decoding: data.dropFirst(32), as: UTF8.self).filter { !$0.isWhitespace }
+            self.signature = Data(base64Encoded: encoded) ?? Data()
         }
 
         var reply: Data {
@@ -150,11 +157,22 @@ enum TianyingTS150CProtocol {
 
     static func extendedMediaReply(_ payload: Data) throws -> Data {
         let request = try TailingProtocol.object(payload)
-        let flags = (request["supportFunction"] as? NSNumber)?.intValue ?? 0
-        // Movie mode changes the data path and adds a timestamp. Its TS150C selection is unverified.
-        guard flags == 0, request["viewAreaConfig"] == nil else {
-            throw Unsupported.mode("扩展媒体模式，supportFunction=\(flags)")
+        let flags = (request["supportFunction"] as? NSNumber)?.int32Value ?? 0
+        // In the APK, only bit 0 changes this data channel to movie mode with timestamped frames.
+        guard flags & 1 == 0 else {
+            throw Unsupported.mode("媒体电影模式，supportFunction=\(flags)")
         }
-        return try TailingProtocol.json(["supportFunction": 0])
+        var reply: [String: Any] = ["supportFunction": flags]
+        if request["viewAreaConfig"] is [String: Any] { reply["viewAreaConfig"] = ["state": 0] }
+        return try TailingProtocol.json(reply)
+    }
+
+    static func validatePull(_ request: TailingProtocol.Auxiliary, first: Bool) throws {
+        // The first 114 selects the display, if present. The next byte is used only
+        // in movie mode. The normal-mode loop reads and discards later payloads.
+        guard request.command == Auxiliary.next,
+              !first || request.payload.isEmpty || (request.payload.count >= 2 && request.payload.first == 0) else {
+            throw Unsupported.mode("视频拉帧命令或显示编号")
+        }
     }
 }

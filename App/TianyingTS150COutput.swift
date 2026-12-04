@@ -119,7 +119,10 @@ final class TianyingTS150COutput {
             if target.isEmpty { target = PxcConnection.gateway(for: local) ?? "" }
             guard !target.isEmpty, target != local else { throw TailingError.protocolFailure("请填写天鹰仪表实际 IP") }
             let attempt = TianyingTS150CConnection(localIP: local, targetIP: target, phone: phone, ports: ports,
-                                                   identity: identity, log: { [weak self] in self?.log($0) })
+                identity: identity, prepareVideo: { [weak self] media in
+                    guard let self else { throw TailingError.closed }
+                    try self.queue.sync { try self.prepareEncoder(media: media) }
+                }, log: { [weak self] in self?.log($0) })
             let installed = lock.withLock {
                 guard !stopped else { return false }
                 connection = attempt
@@ -224,17 +227,21 @@ final class TianyingTS150COutput {
             lock.withLock { decodeResult = result }
         }
 
+        private func prepareEncoder(media: Wire.Media) throws {
+            guard active else { throw TailingError.closed }
+            encoder?.invalidate()
+            encoder = nil
+            lock.withLock { encodeResult = nil }
+            encoder = try H264Encoder(width: media.width, height: media.height, fps: media.encodingFPS,
+                bitrate: media.bitrate, profileLevel: kVTProfileLevel_H264_Baseline_AutoLevel) { [weak self] result in
+                guard let self else { return }
+                self.lock.withLock { self.encodeResult = result }
+            }
+        }
+
         private func encode(media: Wire.Media, first: Bool) throws -> H264EncodedFrame? {
-            guard active, let latest else { return nil }
+            guard active, let latest, let encoder else { return nil }
             return try autoreleasepool {
-                if encoder == nil {
-                    encoder = try H264Encoder(width: media.width, height: media.height, fps: media.encodingFPS,
-                        bitrate: media.bitrate, profileLevel: kVTProfileLevel_H264_Baseline_AutoLevel) { [weak self] result in
-                        guard let self else { return }
-                        self.lock.withLock { self.encodeResult = result }
-                    }
-                }
-                guard let encoder else { return nil }
                 let image = try canvas.fittedImage(latest, width: media.width, height: media.height)
                 try encoder.encode(image, presentationTime: CMTime(seconds: ProcessInfo.processInfo.systemUptime,
                     preferredTimescale: 1_000_000), forceKeyframe: first)

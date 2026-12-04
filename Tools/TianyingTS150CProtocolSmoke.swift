@@ -41,6 +41,8 @@ enum TianyingTS150CProtocolSmoke {
         let positive = try Wire.probeAccepted(.init(command: 0x70000011, identifier: 0, payload: Data(#"{"status":"true"}"#.utf8)))
         let negative = try Wire.probeAccepted(.init(command: 0x70000011, identifier: 0, payload: Data(#"{"status":false}"#.utf8)))
         precondition(positive && !negative)
+        let peer = try Wire.Peer(Data(#"{"HUID":"fixture","channel":"21343","supportFunction":1073741952}"#.utf8))
+        precondition(peer.wifiQRCapability == 128)
     }
 
     private static func media() throws {
@@ -66,6 +68,11 @@ enum TianyingTS150CProtocolSmoke {
         mustFail { _ = try Wire.extendedMediaReply(Data(#"{"supportFunction":1}"#.utf8)) }
         let extensionReply = try Wire.extendedMediaReply(Data(#"{"supportFunction":0}"#.utf8))
         precondition(extensionReply == Data(#"{"supportFunction":0}"#.utf8))
+        let viewAreaReply = try Wire.extendedMediaReply(Data(#"{"supportFunction":2,"viewAreaConfig":{"viewCount":1}}"#.utf8))
+        precondition(viewAreaReply == Data(#"{"supportFunction":2,"viewAreaConfig":{"state":0}}"#.utf8))
+        try Wire.validatePull(.init(command: 114, token: 2015, payload: Data([0, 3])), first: true)
+        mustFail { try Wire.validatePull(.init(command: 114, token: 2015, payload: Data([1, 3])), first: true) }
+        try Wire.validatePull(.init(command: 114, token: 0, payload: Data([1, 3])), first: false)
         let video = try TailingProtocol.h264(Data([0, 0, 0, 1, 0x65]), includePrefix: false)
         precondition(video == Data([5, 0, 0, 0, 0, 0, 0, 1, 0x65]))
     }

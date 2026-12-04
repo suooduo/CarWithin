@@ -15,6 +15,7 @@ final class TianyingTS150CConnection: @unchecked Sendable {
     private let phone: Wire.Phone
     private let ports: Ports
     private let identity: TailingIdentity
+    private let prepareVideo: (Wire.Media) throws -> Void
     private let log: (String) -> Void
     private let condition = NSCondition()
     private var sockets: [TailingSocket] = []
@@ -32,12 +33,14 @@ final class TianyingTS150CConnection: @unchecked Sendable {
     private var pulls = 0
 
     init(localIP: String, targetIP: String, phone: TianyingTS150CProtocol.Phone, ports: Ports = Ports(),
-         identity: TailingIdentity, log: @escaping (String) -> Void) {
+         identity: TailingIdentity, prepareVideo: @escaping (TianyingTS150CProtocol.Media) throws -> Void,
+         log: @escaping (String) -> Void) {
         self.localIP = localIP
         self.targetIP = targetIP
         self.phone = phone
         self.ports = ports
         self.identity = identity
+        self.prepareVideo = prepareVideo
         self.log = log
     }
 
@@ -130,7 +133,7 @@ final class TianyingTS150CConnection: @unchecked Sendable {
                     "pubkey": try identity.publicKey().base64EncodedString(),
                     "encryptedHUID": try identity.sign(incoming.huid).base64EncodedString(),
                     "bluetoothName": "CarWithin", "supportH264IFrame": true,
-                    "supportFunction": 0, "appVersionFingerPrint": "carwithin"
+                    "supportFunction": incoming.wifiQRCapability, "appVersionFingerPrint": "carwithin"
                 ])
                 try condition.withLock {
                     try checkLocked()
@@ -151,28 +154,42 @@ final class TianyingTS150CConnection: @unchecked Sendable {
                 log("时间查询 0x00010450 → 0x00010451")
             case Wire.Control.heartbeat:
                 try socket.write(Wire.controlReply(to: request))
+            case Wire.Control.carInfo, Wire.Control.carCommands:
+                if !request.payload.isEmpty { _ = try TailingProtocol.object(request.payload) }
+                try socket.write(Wire.controlReply(to: request))
             case Wire.Control.checkSerial:
                 throw Wire.Unsupported.mode("仪表请求 SN 激活，需原厂成功会话确认")
             case Wire.Control.enableEncryption:
                 throw Wire.Unsupported.mode("仪表要求建立加密 PXC 通道")
             default:
+                if request.command == Wire.Control.unsupported { continue }
+                try socket.write(TailingProtocol.control(Wire.Control.unsupported))
                 log(String(format: "待核实控制命令 0x%08x（%d 字节）", request.command, request.payload.count))
             }
         }
     }
 
     private func sendHeartbeats(_ socket: TailingSocket) throws {
+        var idleCount = 0
         while true {
             let deadline = Date().addingTimeInterval(Wire.heartbeatInterval)
             try condition.withLock {
                 while Date() < deadline && !closed { _ = condition.wait(until: deadline) }
                 try checkLocked()
             }
-            try socket.write(TailingProtocol.control(Wire.Control.heartbeat))
-            let response = try readControl(socket)
-            guard response.command == Wire.Control.heartbeat + 1 else {
-                throw Wire.Unsupported.mode("P2C 心跳未收到 0x70000001")
+            if idleCount == 0 {
+                try socket.write(TailingProtocol.control(Wire.Control.idleProbe))
+                do { _ = try readControl(socket) }
+                catch TailingError.timeout { log("P2C 可选探测未应答，继续心跳") }
+            } else {
+                try socket.write(TailingProtocol.control(Wire.Control.heartbeat))
+                var response = try readControl(socket)
+                if response.command == Wire.Control.unsupported { response = try readControl(socket) }
+                guard response.command == Wire.Control.heartbeat + 1 else {
+                    throw TailingError.protocolFailure("P2C 心跳未收到 0x70000001")
+                }
             }
+            idleCount = (idleCount + 1) % 7
         }
     }
 
@@ -183,18 +200,23 @@ final class TianyingTS150CConnection: @unchecked Sendable {
     private func serveMedia(_ socket: TailingSocket) throws {
         var request = try readAuxiliary(socket)
         guard request.command == Wire.Auxiliary.configure || request.command == Wire.Auxiliary.version else {
-            throw Wire.Unsupported.mode("首个媒体控制命令 \(request.command)")
+            log("忽略首个媒体控制命令 \(request.command) 的连接")
+            return
         }
-        guard reserve(socket, in: \.mediaSocket) else { return }
         while true {
-            guard request.token == 0 else { throw Wire.Unsupported.mode("媒体使用非零会话令牌") }
             let body: Data
             switch request.command {
             case Wire.Auxiliary.configure:
-                let configuration = try Wire.Media(request.payload)
+                // The APK associates a media control socket with the display only after CONFIG_CAPTURE.
+                guard condition.withLock({ mediaSocket === socket }) || reserve(socket, in: \.mediaSocket) else { return }
                 let (current, previous) = condition.withLock { (peer, media) }
                 guard let current else { throw TailingError.protocolFailure("媒体配置先于 C2P 身份交换") }
-                try identity.verify(configuration.signature, huid: current.huid)
+                let configuration = try Wire.Media(request.payload)
+                do { try identity.verify(configuration.signature, huid: current.huid) }
+                catch {
+                    try socket.write(TailingProtocol.auxiliary(Wire.Auxiliary.unauthorized, payload: Data("VerifyFail".utf8)))
+                    throw error
+                }
                 guard previous == nil || previous == configuration else {
                     throw TailingError.protocolFailure("会话内媒体配置改变，需重新协商")
                 }
@@ -218,14 +240,24 @@ final class TianyingTS150CConnection: @unchecked Sendable {
             case Wire.Auxiliary.extend:
                 body = try Wire.extendedMediaReply(request.payload)
             case Wire.Auxiliary.start:
-                guard condition.withLock({ media != nil }) else { throw TailingError.protocolFailure("媒体配置前收到开流") }
+                guard let configuration = condition.withLock({ mediaSocket === socket ? media : nil }) else {
+                    throw TailingError.protocolFailure("媒体配置前收到开流")
+                }
+                do { try prepareVideo(configuration) }
+                catch {
+                    try socket.write(TailingProtocol.auxiliary(Wire.Auxiliary.error))
+                    throw error
+                }
                 try socket.write(TailingProtocol.auxiliary(Wire.Auxiliary.start + 1))
                 condition.withLock { started = true; condition.broadcast() }
                 log("媒体开流已应答 113")
                 request = try readAuxiliary(socket)
                 continue
             default:
-                throw Wire.Unsupported.mode("媒体控制命令 \(request.command)")
+                try socket.write(TailingProtocol.auxiliary(Wire.Auxiliary.unsupported))
+                log("待核实媒体控制命令 \(request.command)")
+                request = try readAuxiliary(socket)
+                continue
             }
             try socket.write(TailingProtocol.auxiliary(request.command + 1, payload: body))
             request = try readAuxiliary(socket)
@@ -245,12 +277,11 @@ final class TianyingTS150CConnection: @unchecked Sendable {
             _ = try socket.readExactly(1, waitForFirstByte: true)
             throw Wire.Unsupported.mode("推流视频通道收到了仪表数据")
         }
+        var firstPull = true
         while true {
             let request = try readAuxiliary(socket)
-            guard request.command == Wire.Auxiliary.next, request.token == 0,
-                  request.payload.isEmpty || (request.payload.count == 2 && request.payload.allSatisfy({ $0 == 0 })) else {
-                throw Wire.Unsupported.mode("视频拉帧命令、令牌或附加字段")
-            }
+            try Wire.validatePull(request, first: firstPull)
+            firstPull = false
             try condition.withLock {
                 try checkLocked()
                 guard pulls < 16 else { throw TailingError.protocolFailure("待回复视频请求过多") }

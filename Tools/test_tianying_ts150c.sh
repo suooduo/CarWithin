@@ -16,6 +16,7 @@ if [[ $(uname -s) == Darwin ]]; then
   "${SWIFTC:-swiftc}" -swift-version 5 "${common[@]}" \
     "$root/App/TailingSocket.swift" "$root/App/TailingIdentity.swift" \
     "$root/App/TianyingTS150CIdentity.swift" "$root/App/TianyingTS150CConnection.swift" \
+    "$root/Sources/TDSCarKitCore/Binary.swift" "$root/App/NinebotProtocol.swift" "$root/App/NinebotH264Encoder.swift" \
     "$root/Tools/TianyingTS150CInstrumentSmoke.swift" -o "$work/instrument"
   "$work/instrument"
 fi

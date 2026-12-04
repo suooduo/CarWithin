@@ -71,3 +71,9 @@ jobs:
         timeout-minutes: 2
         shell: bash
         run: bash Tools/test_tianying_ts150c.sh
+
+      - name: Run existing PXC regressions
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        timeout-minutes: 3
+        shell: bash
+        run: bash Tools/test_tailing.sh
