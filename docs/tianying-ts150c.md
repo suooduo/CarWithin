@@ -21,13 +21,14 @@ CarWithin 公开 `xmz28/CarWithin` 的 `65c7096` 是本次开发基线。该仓�
 ## 验证与构建
 
 - Swift 6.2.4 已执行协议单测，覆盖时间应答、探测、控制帧、媒体参数与视频打包，以及重连退避和重置。
-- Windows 已用内存传输和签名替身执行同一 Swift 模拟仪表用例，覆盖协商超时、无效媒体身份回显、独立 C2P 时间查询、P2C 心跳、拉帧、断线和新会话推帧。真实 TCP 套接字和 Security.framework 版用例需在 Mac 运行 `bash Tools/test_tianying_ts150c.sh`。
+- macOS 26 Intel 构建机已通过 `bash Tools/test_tianying_ts150c.sh`，用真实 TCP 回环和 Security.framework 测试通道建立、RSA 握手、独立 C2P 时间查询、媒体配置、P2C 心跳、超时、无效媒体身份、视频拉帧，以及断线后新会话推帧。此前 Windows 上的内存模拟也通过。
 - 所有 iOS App Swift 源码、测试的语法检查、Xcode 工程和本地化资源检查已通过。`PxcConnection`、`CfmotoOutput` 和现有套接字及身份实现与基线逐字一致，旧 6.2 寸代码和输出编号回归检查通过。
-- Windows 环境无 Xcode 或 iOS SDK，未构建或签名 IPA。iOS 的系统编解码和 Keychain、仪表实际出画和复连仍需验证。
+- GitHub Actions 已用 Xcode 26.6 构建 `CarWithin-1.0.9-21-TS150C-unsigned.ipa`。本地核对了 SHA-256、ZIP 完整性、arm64 可执行文件和小组件。最低安装版本为 iOS 16.0。iPhone 安装需另行签名，本机 CarPlay 需要有效配件身份。iPhone 上的编解码、身份持久化和仪表实际出画仍需实测。[通过的构建与测试](https://github.com/suooduo/CarWithin/actions/runs/47257204115)
+- 重新打包可在 Fork 的 **Actions → Build iOS IPA → Run workflow** 启动。构建成功后从运行页的 **Artifacts** 下载 `CarWithin-TS150C-unsigned`。GitHub 构建机有 `macos-26` 和 `macos-26-intel` 两个选项，IPA 的目标均为 arm64 iPhone。
 
 ## 选择与首次实测
 
-1. 在 macOS 用 Xcode 构建并签名安装本次代码，确认本机 CarPlay 本身能启动。项目构建命令见 [源码构建说明](../SOURCE-BUILD.md)。iPhone 安装需要自己的签名配置，本机 CarPlay 还需要项目原有的有效配件身份。
+1. 下载此次 IPA 并用自己的签名方式安装到 iPhone，或在 macOS 用 Xcode 从源码构建和签名。确认本机 CarPlay 能使用有效配件身份启动。[源码构建和身份导入说明](../SOURCE-BUILD.md)
 2. 停车后打开仪表 **手机互联**，用 iPhone 加入仪表 Wi-Fi。退出原厂天鹰机车 App，允许 CarWithin 使用本地网络。
 3. 在 CarWithin 选 **设置 → 当前输出 → 天鹰 → 天鹰 TS150C（实验）**。在 **输出设置** 查看仪表 IP。可留空走发现，已知地址时直接填写。此前那台仪表是 `192.168.4.1`。
 4. 启动本机 CarPlay，保持前台。记录 `0x70000011`、C2P/P2C、身份应答、`0x00010451`、媒体身份验证、开流和首帧发送。以仪表实际出画并持续刷新作为通过标准。首次成功后，可断开再加入仪表 Wi-Fi 验证恢复。
