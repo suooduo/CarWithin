@@ -5,6 +5,11 @@ enum TianyingTS150CProtocol {
     static let handshakeTimeout: TimeInterval = 20
     static let receiveTimeout: TimeInterval = 9
     static let heartbeatInterval: TimeInterval = 2
+    static let sourceStallInterval: TimeInterval = 3
+
+    static func milliseconds(since start: TimeInterval, until end: TimeInterval) -> Int {
+        Int(((end - start) * 1_000).rounded())
+    }
 
     struct Reconnect {
         private static let delays: [TimeInterval] = [1.5, 3, 5]

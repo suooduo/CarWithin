@@ -342,6 +342,7 @@ final class TianyingTS150CConnection: @unchecked Sendable {
     }
 
     private func serveVideo(_ socket: TailingSocket) throws {
+        let readyAt = ProcessInfo.processInfo.systemUptime
         let configuration = try condition.withLock {
             try checkLocked()
             guard let media, video == nil else { throw TailingError.protocolFailure("视频通道早于媒体配置或重复回连") }
@@ -358,6 +359,10 @@ final class TianyingTS150CConnection: @unchecked Sendable {
         while true {
             let request = try readAuxiliary(socket, allowIdle: true)
             try Wire.validatePull(request, first: firstPull)
+            if firstPull {
+                let elapsed = Wire.milliseconds(since: readyAt, until: ProcessInfo.processInfo.systemUptime)
+                log("TCP\(ports.video) 收到仪表首次拉帧 114，视频通道就绪后 \(elapsed) ms")
+            }
             firstPull = false
             try condition.withLock {
                 try checkLocked()

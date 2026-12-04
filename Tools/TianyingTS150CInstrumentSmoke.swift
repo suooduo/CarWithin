@@ -20,6 +20,8 @@ enum TianyingTS150CInstrumentSmoke {
             try simulate(scenario, probe: probe, ports: ports, identity: identity)
         }
         print("Tianying TS150C: probe refusal, P2C status before media, idle channels, clock, authentication, AVC push/pull and reconnect passed")
+        try verifyOutputPipeline(probe: probe, ports: ports, identity: identity)
+        print("Tianying TS150C: CarPlay AVC decode, resizing, TCP video, first-frame timings and stall recovery passed")
     }
 
     private enum Scenario { case probeRejected, timeout, badStatusReply, statusTimeout, badSignature, encoderFailure, pull, push }
@@ -30,8 +32,11 @@ enum TianyingTS150CInstrumentSmoke {
         private var result: Result<H264EncodedFrame, Error>?
 
         func prepare(_ media: TianyingTS150CProtocol.Media) throws {
-            let next = try H264Encoder(width: media.width, height: media.height, fps: media.encodingFPS,
-                bitrate: media.bitrate) { [weak self] result in
+            try prepare(width: media.width, height: media.height, fps: media.encodingFPS, bitrate: media.bitrate)
+        }
+
+        func prepare(width: Int, height: Int, fps: Int = 25, bitrate: Int = 3_000_000) throws {
+            let next = try H264Encoder(width: width, height: height, fps: fps, bitrate: bitrate) { [weak self] result in
                 guard let self else { return }
                 self.lock.withLock { self.result = result }
             }
@@ -39,19 +44,27 @@ enum TianyingTS150CInstrumentSmoke {
         }
 
         func firstFrame(_ media: TianyingTS150CProtocol.Media) throws -> Data {
-            guard let encoder = lock.withLock({ encoder }) else { throw TailingError.closed }
+            try keyframe(width: media.width, height: media.height)
+        }
+
+        func keyframe(width: Int, height: Int, seconds: Int64 = 0, shade: UInt8 = 0) throws -> Data {
+            let current = lock.withLock {
+                result = nil
+                return encoder
+            }
+            guard let current else { throw TailingError.closed }
             var image: CVPixelBuffer?
-            let status = CVPixelBufferCreate(nil, media.width, media.height, kCVPixelFormatType_32BGRA,
+            let status = CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA,
                 [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &image)
             guard status == kCVReturnSuccess, let image else {
                 throw TailingError.protocolFailure("fixture pixel buffer creation failed")
             }
             CVPixelBufferLockBaseAddress(image, [])
-            CVPixelBufferGetBaseAddress(image)?.initializeMemory(as: UInt8.self, repeating: 0,
+            CVPixelBufferGetBaseAddress(image)?.initializeMemory(as: UInt8.self, repeating: shade,
                 count: CVPixelBufferGetDataSize(image))
             CVPixelBufferUnlockBaseAddress(image, [])
-            try encoder.encode(image, presentationTime: .zero, forceKeyframe: true)
-            encoder.complete()
+            try current.encode(image, presentationTime: CMTime(value: seconds, timescale: 1), forceKeyframe: true)
+            current.complete()
             guard let encoded = try lock.withLock({ try result?.get() }), encoded.isKeyframe else {
                 throw TailingError.protocolFailure("fixture did not produce an AVC keyframe")
             }
@@ -82,6 +95,15 @@ enum TianyingTS150CInstrumentSmoke {
         func append(_ line: String) { lock.withLock { lines.append(line) } }
 
         var messages: [String] { lock.withLock { lines } }
+
+        func waitFor(_ fragment: String) throws -> String {
+            let deadline = ProcessInfo.processInfo.systemUptime + 4
+            repeat {
+                if let line = messages.first(where: { $0.contains(fragment) }) { return line }
+                Thread.sleep(forTimeInterval: 0.01)
+            } while ProcessInfo.processInfo.systemUptime < deadline
+            throw TailingError.timeout("fixture waiting for \(fragment) · \(messages.joined(separator: " | "))")
+        }
     }
 
     private static func simulate(_ scenario: Scenario, probe: TailingSocket, ports: TianyingTS150CConnection.Ports,
@@ -144,17 +166,7 @@ enum TianyingTS150CInstrumentSmoke {
         try selectChannel(reverse, command: 0x00020000)
         try selectChannel(timeChannel, command: 0x00010000)
 
-        let hu = try TailingProtocol.json(["HUID": fakeHUID, "channel": "21343", "supportConnect": 768,
-            "supportFunction": 128, "transportType": 2, "pxcVersion": "1.0.2", "supportSyncCorrectTime": true])
-        try control.write(TailingProtocol.control(0x00010010, payload: hu))
-        let client = try readControl(control)
-        precondition(client.command == 0x00010011)
-        let identityFields = try TailingProtocol.object(client.payload)
-        precondition(identityFields["phoneUUID"] as? String == identity.phoneID)
-        precondition(identityFields["supportFunction"] as? Int == 128)
-        let signature = Data(base64Encoded: identityFields["encryptedHUID"] as! String)!
-        precondition(signature.count == 128)
-        try identity.verify(signature, huid: fakeHUID)
+        let signature = try exchangeIdentity(control, identity: identity)
 
         try timeChannel.write(TailingProtocol.control(0x00010450))
         let clock = try readControl(timeChannel)
@@ -345,6 +357,133 @@ enum TianyingTS150CInstrumentSmoke {
             }
             preconditionFailure("expected video disconnect")
         } catch TailingError.channel { }
+    }
+
+    private static func verifyOutputPipeline(probe: TailingSocket, ports: TianyingTS150CConnection.Ports,
+                                             identity: TailingIdentity) throws {
+        let source = VideoFixture()
+        try source.prepare(width: 320, height: 240)
+        let input = try source.keyframe(width: 320, height: 240, shade: 64)
+        let recovery = try source.keyframe(width: 320, height: 240, seconds: 1, shade: 192)
+        let logs = LogFixture()
+        let requestMarker = "fixture requested a source keyframe"
+        let output = TianyingTS150COutput(locateInstrument: { _, _ in
+            [.init(local: loopback, target: loopback, ports: ports)]
+        }, loadIdentity: { identity })
+        output.start(localAddress: loopback, targetAddress: loopback,
+            phone: .init(package: "CarWithin.fixture", versionCode: 1, model: "Fixture", systemVersion: "0"),
+            appDisplay: .init(width: 1179, height: 2556, isForeground: true), onState: { _ in },
+            onLog: { logs.append($0) }, requestKeyframe: { logs.append(requestMarker) })
+        defer { output.stop() }
+        let cancelAccept = DispatchWorkItem { probe.close() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 4, execute: cancelAccept)
+        defer { cancelAccept.cancel() }
+        let announcement = try probe.accept(remoteIP: loopback)
+        cancelAccept.cancel()
+        defer { announcement.close() }
+        let query = try readControl(announcement)
+        precondition(query.command == 0x70000010)
+        try announcement.write(TailingProtocol.control(0x70000011, payload: TailingProtocol.json(["status": true])))
+        announcement.close()
+
+        let control = try peer(port: ports.control)
+        let reverse = try peer(port: ports.control)
+        let medium = try peer(port: ports.media)
+        defer { control.close(); reverse.close(); medium.close() }
+        try selectChannel(control, command: 0x10000)
+        try selectChannel(reverse, command: 0x20000)
+        let status = try readControl(reverse)
+        precondition(status.command == 0x20020)
+        try reverse.write(TailingProtocol.control(0x20021))
+        let signature = try exchangeIdentity(control, identity: identity)
+
+        var configuration = Data()
+        configuration.appendLE(UInt16(810))
+        configuration.appendLE(UInt16(490))
+        configuration.appendLE(UInt32(0))
+        configuration.appendLE(UInt32(2))
+        configuration.append(Data(repeating: 0, count: 20))
+        configuration.append(signature.base64EncodedData())
+        try medium.write(TailingProtocol.auxiliary(16, payload: configuration))
+        let reply = try readAuxiliary(medium)
+        precondition(reply.command == 17 && reply.payload.count == 8)
+        precondition(reply.payload.uint16LE(4) == 816 && reply.payload.uint16LE(6) == 496)
+        try medium.write(TailingProtocol.auxiliary(112))
+        let started = try readAuxiliary(medium)
+        precondition(started.command == 113)
+
+        let video = try peer(port: ports.video)
+        defer { video.close() }
+        _ = try logs.waitFor(requestMarker)
+        output.append(input, codec: .h264, keyframe: true)
+        let sourceLog = try logs.waitFor("CarPlay 首帧解码完成")
+        precondition(sourceLog.contains("320×240") && sourceLog.contains("解码耗时") && sourceLog.contains(" ms"))
+        let first = try pullFrame(video)
+        let pullLog = try logs.waitFor("收到仪表首次拉帧 114")
+        let sendLog = try logs.waitFor("已发送首个 H.264 关键帧")
+        precondition(pullLog.contains("视频通道就绪后") && pullLog.contains(" ms"))
+        precondition(sendLog.contains("媒体就绪后") && sendLog.contains("TCP 写入") && sendLog.contains(" ms"))
+        try verifyFrame(first, width: 816, height: 496)
+
+        Thread.sleep(forTimeInterval: TianyingTS150CProtocol.sourceStallInterval + 0.1)
+        let idle = try readControl(reverse)
+        precondition(idle.command == 0)
+        try reverse.write(TailingProtocol.control(0x80000010))
+        _ = try pullFrame(video)
+        let stallLog = try logs.waitFor("CarPlay 源画面停更")
+        precondition(stallLog.contains(" ms，请求新关键帧"))
+        _ = try pullFrame(video)
+        precondition(logs.messages.filter { $0.contains("CarPlay 源画面停更") }.count == 1)
+        precondition(logs.messages.filter { $0 == requestMarker }.count == 2)
+        output.append(recovery, codec: .h264, keyframe: true)
+        _ = try logs.waitFor("CarPlay 源画面已恢复")
+        _ = try pullFrame(video)
+        precondition(logs.messages.filter { $0.contains("收到仪表首次拉帧") }.count == 1)
+    }
+
+    private static func pullFrame(_ video: TailingSocket) throws -> Data {
+        try video.write(TailingProtocol.auxiliary(114, payload: Data([0, 1])))
+        let prefix = try video.readExactly(4, timeout: 4)
+        let length = Int(prefix.uint32LE(0))
+        precondition(length > 0)
+        return try video.readExactly(length, timeout: 4)
+    }
+
+    private static func verifyFrame(_ frame: Data, width: Int, height: Int) throws {
+        let requiredNALTypes: [UInt8] = [5, 7, 8]
+        precondition(requiredNALTypes.allSatisfy { H264AnnexB.containsNAL(type: $0, in: frame) })
+        let units = try AnnexB.units(in: frame)
+        var parameters = VideoParameterSets(codec: .h264)
+        let picture = units.filter { unit in
+            guard VideoCodec.h264.parameterSet(unit) != nil else { return true }
+            parameters.absorb(unit)
+            return false
+        }
+        let lock = NSLock()
+        var decoded: Result<CVPixelBuffer, Error>?
+        let decoder = try TailingH264Decoder(configuration: parameters.decoderConfigurationRecord(),
+            output: { image in lock.withLock { decoded = .success(image) } },
+            failure: { error in lock.withLock { decoded = .failure(error) } })
+        try decoder.decode(AnnexB.lengthPrefixed(picture), presentationTimeMicroseconds: 0, isKeyframe: true)
+        decoder.waitForFrames()
+        guard let image = try lock.withLock({ try decoded?.get() }) else {
+            throw TailingError.protocolFailure("fixture did not decode the TCP frame")
+        }
+        precondition(CVPixelBufferGetWidth(image) == width && CVPixelBufferGetHeight(image) == height)
+    }
+
+    private static func exchangeIdentity(_ control: TailingSocket, identity: TailingIdentity) throws -> Data {
+        let hu = try TailingProtocol.json(["HUID": fakeHUID, "channel": "21343", "supportConnect": 768,
+            "supportFunction": 128, "transportType": 2, "pxcVersion": "1.0.2", "supportSyncCorrectTime": true])
+        try control.write(TailingProtocol.control(0x00010010, payload: hu))
+        let client = try readControl(control)
+        precondition(client.command == 0x00010011)
+        let fields = try TailingProtocol.object(client.payload)
+        precondition(fields["phoneUUID"] as? String == identity.phoneID && fields["supportFunction"] as? Int == 128)
+        let signature = Data(base64Encoded: fields["encryptedHUID"] as! String)!
+        precondition(signature.count == 128)
+        try identity.verify(signature, huid: fakeHUID)
+        return signature
     }
 
     private static func selectChannel(_ socket: TailingSocket, command: UInt32) throws {

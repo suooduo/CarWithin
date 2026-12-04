@@ -5,7 +5,24 @@ import VideoToolbox
 
 /// Experimental TS150C video output. NativeReceiver owns it on its receiver queue.
 final class TianyingTS150COutput {
+    struct Endpoint {
+        let local: String
+        let target: String
+        var ports = TianyingTS150CConnection.Ports()
+        var discovered = false
+    }
+
+    typealias LocateInstrument = (_ configuredLocal: String, _ configuredTarget: String) throws -> [Endpoint]
+
+    private let locateInstrument: LocateInstrument
+    private let loadIdentity: () throws -> TailingIdentity
     private var session: Session?
+
+    init(locateInstrument: @escaping LocateInstrument,
+         loadIdentity: @escaping () throws -> TailingIdentity = TianyingTS150CIdentity.load) {
+        self.locateInstrument = locateInstrument
+        self.loadIdentity = loadIdentity
+    }
 
     func start(localAddress: String, targetAddress: String, phone: TianyingTS150CProtocol.Phone,
                appDisplay: TianyingTS150CProtocol.AppDisplay,
@@ -13,7 +30,8 @@ final class TianyingTS150COutput {
                requestKeyframe: @escaping () -> Void) {
         stop()
         let next = Session(localAddress: localAddress, targetAddress: targetAddress, phone: phone,
-                           appDisplay: appDisplay, onState: onState, onLog: onLog, requestKeyframe: requestKeyframe)
+                           appDisplay: appDisplay, locateInstrument: locateInstrument, loadIdentity: loadIdentity,
+                           onState: onState, onLog: onLog, requestKeyframe: requestKeyframe)
         session = next
         next.start()
     }
@@ -40,6 +58,8 @@ final class TianyingTS150COutput {
         private let localAddress: String
         private let targetAddress: String
         private let phone: Wire.Phone
+        private let locateInstrument: LocateInstrument
+        private let loadIdentity: () throws -> TailingIdentity
         private let onState: (String) -> Void
         private let onLog: (String) -> Void
         private let requestKeyframe: () -> Void
@@ -53,20 +73,29 @@ final class TianyingTS150COutput {
         private var encodeResult: Result<H264EncodedFrame, Error>?
 
         // Only accessed on the video queue.
+        private struct DecodedFrame {
+            let image: CVPixelBuffer
+            let decodedAt: TimeInterval
+        }
+
         private var parameters = VideoParameterSets(codec: .h264)
         private var decoder: TailingH264Decoder?
         private var encoder: H264Encoder?
-        private var latest: CVPixelBuffer?
+        private var latest: DecodedFrame?
+        private var reportedSourceStall = false
         private let canvas = InstrumentVideoCanvas()
 
         init(localAddress: String, targetAddress: String, phone: TianyingTS150CProtocol.Phone,
              appDisplay: TianyingTS150CProtocol.AppDisplay,
+             locateInstrument: @escaping LocateInstrument, loadIdentity: @escaping () throws -> TailingIdentity,
              onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
              requestKeyframe: @escaping () -> Void) {
             self.localAddress = localAddress
             self.targetAddress = targetAddress
             self.phone = phone
             self.appDisplay = appDisplay
+            self.locateInstrument = locateInstrument
+            self.loadIdentity = loadIdentity
             self.onState = onState
             self.onLog = onLog
             self.requestKeyframe = requestKeyframe
@@ -81,7 +110,7 @@ final class TianyingTS150COutput {
                     queue.async { [self] in releaseVideo() }
                 }
                 do {
-                    let identity = try TianyingTS150CIdentity.load()
+                    let identity = try loadIdentity()
                     try run(identity: identity)
                 } catch {
                     guard active else { return }
@@ -113,30 +142,23 @@ final class TianyingTS150COutput {
         }
 
         private func connectAndStream(identity: TailingIdentity, onFirstFrame: () -> Void) throws {
-            guard let local = ReceiverConfiguration.wifiIPv4Address(),
-                  PxcConnection.gateway(for: local) == PxcConnection.gateway(for: localAddress) else {
-                throw TailingError.timeout("等待天鹰仪表 Wi-Fi")
-            }
-            let defaultPorts = TianyingTS150CConnection.Ports()
-            let target = targetAddress.isEmpty ? (PxcConnection.gateway(for: local) ?? "") : targetAddress
-            if targetAddress.isEmpty, let endpoint = EasyConnDiscovery.find(expected: nil), endpoint.address != local,
-               PxcConnection.gateway(for: endpoint.address) == PxcConnection.gateway(for: local) {
-                var discoveredPorts = defaultPorts
-                discoveredPorts.probe = endpoint.port
-                log("EasyConn mDNS 找到 \(endpoint.address):\(endpoint.port)")
+            let endpoints = try locateInstrument(localAddress, targetAddress)
+            for (index, endpoint) in endpoints.enumerated() {
+                if endpoint.discovered {
+                    log("EasyConn mDNS 找到 \(endpoint.target):\(endpoint.ports.probe)")
+                }
                 do {
-                    try connectAndStream(local: local, target: endpoint.address, ports: discoveredPorts,
+                    try connectAndStream(local: endpoint.local, target: endpoint.target, ports: endpoint.ports,
                                          identity: identity, onFirstFrame: onFirstFrame)
                     return
                 } catch let error as TianyingTS150CConnection.ProbeFailure {
                     guard active else { return }
-                    guard endpoint.address != target || endpoint.port != defaultPorts.probe else { throw error }
-                    log("mDNS 地址探测失败，改用 \(target):\(defaultPorts.probe) · \(error.localizedDescription)")
+                    guard index + 1 < endpoints.count else { throw error }
+                    let fallback = endpoints[index + 1]
+                    log("mDNS 地址探测失败，改用 \(fallback.target):\(fallback.ports.probe) · \(error.localizedDescription)")
                 }
             }
-            guard !target.isEmpty, target != local else { throw TailingError.protocolFailure("请填写天鹰仪表实际 IP") }
-            try connectAndStream(local: local, target: target, ports: defaultPorts, identity: identity,
-                                 onFirstFrame: onFirstFrame)
+            throw TailingError.protocolFailure("请填写天鹰仪表实际 IP")
         }
 
         private func connectAndStream(local: String, target: String, ports: TianyingTS150CConnection.Ports,
@@ -160,13 +182,15 @@ final class TianyingTS150COutput {
             let media = try attempt.start()
             report("天鹰媒体通道已就绪，等待 CarPlay 画面…")
             requestKeyframe()
-            try stream(attempt, media: media, onFirstFrame: onFirstFrame)
+            try stream(attempt, media: media, videoPort: ports.video, onFirstFrame: onFirstFrame)
         }
 
-        private func stream(_ attempt: TianyingTS150CConnection, media: Wire.Media, onFirstFrame: () -> Void) throws {
+        private func stream(_ attempt: TianyingTS150CConnection, media: Wire.Media, videoPort: UInt16,
+                            onFirstFrame: () -> Void) throws {
             let interval = 1.0 / Double(media.encodingFPS)
-            var nextFrame = ProcessInfo.processInfo.systemUptime
-            let firstFrameDeadline = nextFrame + Wire.receiveTimeout
+            let mediaReadyAt = ProcessInfo.processInfo.systemUptime
+            var nextFrame = mediaReadyAt
+            let firstFrameDeadline = mediaReadyAt + Wire.receiveTimeout
             var first = true
             while active {
                 try attempt.checkHealth()
@@ -175,16 +199,23 @@ final class TianyingTS150COutput {
                     Thread.sleep(forTimeInterval: min(interval, 0.02))
                 }
                 guard active else { return }
-                let frame: H264EncodedFrame?
-                do { frame = try queue.sync { try encode(media: media, first: first) } }
-                catch H264EncoderError.frameDropped { frame = nil }
+                let encodeStartedAt = ProcessInfo.processInfo.systemUptime
+                let encoded: (frame: H264EncodedFrame, decodedAt: TimeInterval)?
+                do { encoded = try queue.sync { try encode(media: media, first: first) } }
+                catch H264EncoderError.frameDropped { encoded = nil }
                 nextFrame = ProcessInfo.processInfo.systemUptime + interval
-                if let frame {
+                if let (frame, decodedAt) = encoded {
+                    let writeStartedAt = ProcessInfo.processInfo.systemUptime
                     try attempt.sendVideo(frame.data)
                     if first {
+                        let sentAt = ProcessInfo.processInfo.systemUptime
+                        let elapsed = Wire.milliseconds(since: mediaReadyAt, until: sentAt)
+                        let sourceAge = Wire.milliseconds(since: decodedAt, until: sentAt)
+                        let encoding = Wire.milliseconds(since: encodeStartedAt, until: writeStartedAt)
+                        let writing = Wire.milliseconds(since: writeStartedAt, until: sentAt)
                         first = false
                         onFirstFrame()
-                        log("已发送首个 H.264 关键帧，\(frame.data.count) 字节")
+                        log("TCP\(videoPort) 已发送首个 H.264 关键帧，\(frame.data.count) 字节，媒体就绪后 \(elapsed) ms，距该画面解码 \(sourceAge) ms，缩放与编码 \(encoding) ms，TCP 写入 \(writing) ms")
                         report("正在发送到天鹰仪表 · \(media.width)×\(media.height) · H.264")
                     }
                 } else {
@@ -212,6 +243,7 @@ final class TianyingTS150COutput {
         }
 
         private func decode(_ data: Data, keyframe: Bool) {
+            let startedAt = ProcessInfo.processInfo.systemUptime
             do {
                 let dropped = lock.withLock {
                     defer { droppedPictures = false }
@@ -236,7 +268,20 @@ final class TianyingTS150COutput {
                     Int64(ProcessInfo.processInfo.systemUptime * 1_000_000), isKeyframe: keyframe)
                 decoder.waitForFrames()
                 let result = lock.withLock { defer { decodeResult = nil }; return decodeResult }
-                if let image = try result?.get() { latest = image }
+                if let image = try result?.get() {
+                    let decodedAt = ProcessInfo.processInfo.systemUptime
+                    if let latest {
+                        if reportedSourceStall {
+                            let elapsed = Wire.milliseconds(since: latest.decodedAt, until: decodedAt)
+                            log("CarPlay 源画面已恢复，停更 \(elapsed) ms")
+                        }
+                    } else {
+                        let elapsed = Wire.milliseconds(since: startedAt, until: decodedAt)
+                        log("CarPlay 首帧解码完成，\(CVPixelBufferGetWidth(image))×\(CVPixelBufferGetHeight(image))，解码耗时 \(elapsed) ms")
+                    }
+                    reportedSourceStall = false
+                    latest = DecodedFrame(image: image, decodedAt: decodedAt)
+                }
             } catch {
                 decoder?.invalidate()
                 decoder = nil
@@ -262,16 +307,23 @@ final class TianyingTS150COutput {
             }
         }
 
-        private func encode(media: Wire.Media, first: Bool) throws -> H264EncodedFrame? {
+        private func encode(media: Wire.Media, first: Bool) throws -> (frame: H264EncodedFrame, decodedAt: TimeInterval)? {
             guard active, let latest, let encoder else { return nil }
+            let now = ProcessInfo.processInfo.systemUptime
+            if !first, !reportedSourceStall, now - latest.decodedAt >= Wire.sourceStallInterval {
+                reportedSourceStall = true
+                let elapsed = Wire.milliseconds(since: latest.decodedAt, until: now)
+                log("CarPlay 源画面停更 \(elapsed) ms，请求新关键帧")
+                requestKeyframe()
+            }
             return try autoreleasepool {
-                let image = try canvas.fittedImage(latest, width: media.width, height: media.height)
+                let image = try canvas.fittedImage(latest.image, width: media.width, height: media.height)
                 try encoder.encode(image, presentationTime: CMTime(seconds: ProcessInfo.processInfo.systemUptime,
                     preferredTimescale: 1_000_000), forceKeyframe: first)
                 encoder.complete()
                 let result = lock.withLock { defer { encodeResult = nil }; return encodeResult }
                 guard let frame = try result?.get(), !first || frame.isKeyframe else { return nil }
-                return frame
+                return (frame, latest.decodedAt)
             }
         }
 

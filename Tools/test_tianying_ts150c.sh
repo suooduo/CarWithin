@@ -15,8 +15,12 @@ common=(
 if [[ $(uname -s) == Darwin ]]; then
   "${SWIFTC:-swiftc}" -swift-version 5 "${common[@]}" \
     "$root/App/TailingSocket.swift" "$root/App/TailingIdentity.swift" \
-    "$root/App/TianyingTS150CIdentity.swift" "$root/App/TianyingTS150CConnection.swift" \
+    "$root/App/TianyingTS150CIdentity.swift" "$root/App/TianyingTS150CConnection.swift" "$root/App/TianyingTS150COutput.swift" \
+    "$root/App/TailingH264Decoder.swift" "$root/App/InstrumentVideoCanvas.swift" \
     "$root/Sources/TDSCarKitCore/Binary.swift" "$root/App/NinebotProtocol.swift" "$root/App/NinebotH264Encoder.swift" \
+    "$root/Sources/TDSCarKitCore/AnnexB.swift" "$root/Sources/TDSCarKitCore/VideoCodec.swift" \
+    "$root/Sources/TDSCarKitCore/ANTBMSCardConfiguration.swift" "$root/Sources/TDSCarKitCore/ANTBMSProtocol.swift" \
+    "$root/Sources/TDSCarKitCore/BMSFamily.swift" \
     "$root/Tools/TianyingTS150CInstrumentSmoke.swift" -o "$work/instrument"
   "$work/instrument"
 fi
