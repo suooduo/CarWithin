@@ -42,18 +42,19 @@ CarWithin 当前在 iPhone 上启动本机 CarPlay，接收画面并通过 PXC/E
 
 - `NetServerSocket` 创建 `NetSocket` 时只保存 `SoTimeout` 配置对象。`ServerCtrlExecuteThread` 的明文 C2P 没设置默认 9 秒读超时，`MediaProjectServerCtrlExecuteThread` 和数据线程只在缺少 PXC 身份等分支设置回退超时。天鹰档允许已建立的 C2P、已配置的媒体控制和投屏拉帧通道在包之间空闲。握手、首帧等待、已开始读取的半包和 P2C 心跳仍保持超时。P2C 的可选探测只在完全没收到应答时继续心跳，半包超时后重新建连。
 - `PXCService.ServerCtrlThread.handleConnect` 拒绝无法识别的首个控制命令时只关闭那条新连接。天鹰档已按此处理，保留正运行的投屏。自动发现收到同网段的 mDNS 地址后，如果该地址未完成探测，天鹰回退到推导的仪表网关 `10930`。探测明确返回失败时允许按原有退避重试。手填 IP 直接使用。
-- 新增了探测拒绝、无效额外控制连接、P2C 存活时其他通道空闲超过 9 秒后恢复，以及分段读 P2C 探测响应的回归用例。
+- macOS 的探测拒绝、无效额外控制连接、P2C 存活时其他通道空闲超过 9 秒后恢复，以及分段读 P2C 探测响应的回归用例均已通过。
 
 仍需对齐的行为按对「加载中」的影响排列。
 
 | 项目 | 原厂证据与当前进度 |
 | --- | --- |
-| P2C 应用状态 | `DisplayService` 在连接回调里调用 `sendCurrentStateToCar()`，一般会发 `0x20020` 或 `0x20030`，携带前后台、手机尺寸、旋转和 `mode`（完整镜像、分屏或叠加）。天鹰档当前的 P2C 出站是探测与心跳。需要原厂成功会话确认这台仪表是否等待状态、使用哪个模式，以及发送相对 `0x10450` 和媒体配置的顺序。它与另一个需能力位的 `0x20590` 切镜像指令是两种消息。 |
+| P2C 应用状态 | MCU Lite 连接回调直接调用 `sendCurrentStateToCar()`。普通 PXC 连接启动 `AppStackChecker`，它的定时检查和应用恢复等事件也可触发该方法。`0x20020` 或 `0x20030` 携带前后台、手机尺寸、旋转和 `mode`（完整镜像、分屏或叠加）。天鹰档当前的 P2C 出站是探测与心跳。需要原厂成功会话确认这台仪表是否等待状态、使用哪个模式，以及发送相对 `0x10450` 和媒体配置的顺序。它与另一个需能力位的 `0x20590` 切镜像指令是两种消息。 |
 | 会话内换通道 | APK 的 `startNewReverseControlThread`、`addControlThread` 和 `quitDataThread` 可按同设备或显示编号替换 TCP 通道。天鹰档在现有主通道掉线时会整套重连，暂未支持同会话同时换媒体连接、分辨率或视频连接。成功会话的断线恢复及界面切换可以确认实际是否需要。 |
 | 鉴权与媒体分支 | 普通单屏 H.264 路径有模拟仪表覆盖。原厂 App 和固件对包名、设备身份、SN 验证、TLS、MCU、JPEG／MP4、电影模式、视区布局、触控和音频的实际使用仍需实车证据。`96` 的普通应答和实际按视区裁切是不同阶段。 |
 
 ## 验证与构建
 
+- 第三轮提交 `8d7f85c` 已用 Xcode 26.6 编译生成未签名 IPA。天鹰协议单测、真实 VideoToolbox／TCP 模拟仪表测试和原有 PXC 回归均通过。ZIP 完整性、arm64 和小组件校验通过，SHA-256 为 `83a3e4ea4d6c4a73ad4c72e5c82c251f8b354a409d11b9109301a9ac3a53d53e`。[第三轮构建与测试](https://github.com/suooduo/CarWithin/actions/runs/47266613210)
 - 第二轮提交 `2d24a9f` 已在 Xcode 26.6 编译并生成新的未签名 IPA。SHA-256 为 `54ec4abb77aa97b37d91f235b07d88593acbc365c45e7be1b3b151cee759f954`，ZIP 完整性、arm64 App 和小组件均已核对。协议单测、真实 VideoToolbox／TCP 模拟仪表测试及 `Tools/test_tailing.sh` 的既有 PXC 回归均通过，包括春风媒体协商用例。[第二轮构建与测试](https://github.com/suooduo/CarWithin/actions/runs/47260994063)
 - Swift 6.2.4 已执行协议单测，覆盖时间应答、探测、控制帧、媒体参数与视频打包，以及重连退避和重置。
 - 第一轮 macOS 26 Intel 构建机已通过 `bash Tools/test_tianying_ts150c.sh`，用真实 TCP 回环和 Security.framework 测试通道建立、RSA 握手、独立 C2P 时间查询、媒体配置、P2C 心跳、超时、无效媒体身份、视频拉帧，以及断线后新会话推帧。此前 Windows 上的内存模拟也通过。
@@ -63,7 +64,7 @@ CarWithin 当前在 iPhone 上启动本机 CarPlay，接收画面并通过 PXC/E
 
 ## 选择与首次实测
 
-1. 从第二轮构建下载 IPA 并用自己的签名方式安装到 iPhone，或在 macOS 用 Xcode 从源码构建和签名。确认本机 CarPlay 能使用有效配件身份启动。[源码构建和身份导入说明](../SOURCE-BUILD.md)
+1. 从第三轮构建下载 IPA 并用自己的签名方式安装到 iPhone，或在 macOS 用 Xcode 从源码构建和签名。确认本机 CarPlay 能使用有效配件身份启动。[源码构建和身份导入说明](../SOURCE-BUILD.md)
 2. 停车后打开仪表 **手机互联**，用 iPhone 加入仪表 Wi-Fi。退出原厂天鹰机车 App，允许 CarWithin 使用本地网络。
 3. 在 CarWithin 选 **设置 → 当前输出 → 天鹰 → 天鹰 TS150C（实验）**。在 **输出设置** 查看仪表 IP。可留空走发现，已知地址时直接填写。此前那台仪表是 `192.168.4.1`。
 4. 启动本机 CarPlay，保持前台。记录 `0x70000011`、C2P/P2C、身份应答、`0x00010451`、媒体身份验证、开流和首帧发送。以仪表实际出画并持续刷新作为通过标准。首次成功后，可断开再加入仪表 Wi-Fi 验证恢复。
