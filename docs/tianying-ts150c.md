@@ -12,7 +12,7 @@ CarWithin 公开 `xmz28/CarWithin` 的 `65c7096` 是本次开发基线。该仓�
 | TCP、通道与状态 | `PXCService.startListener`、`ServerCtrlThread.handleConnect`、`MediaProjectService.startListener`。手机监听 `10922` 控制、`10921` 媒体控制、`10920` 视频。`0x10000` 建立 C2P，`0x20000` 建立 P2C。选通道沿用请求头，命令加一。一般命令用新头回应，偏移 12 的 4 字节归零。 | 实验档按首帧区分通道，接受来自目标地址的多个 C2P 连接。P2C 建立、C2P 身份往返、媒体验证和开流、视频回连齐备后才开始视频。原先 `PxcConnection` 的春风状态机维持原样。 |
 | 身份和授权 | `classes2.dex` → `ECP_C2P_CLIENT_INFO.reply`、`ReceiveCmdProcessor`。`0x10010` → `0x10011`，使用 PXC 1.0.2、当前 App/设备信息、公钥、`encryptedHUID`、能力和令牌。`classes3.dex` → `RSAUtil` 生成并持久化 1024 位密钥，以 RSA PKCS#1 type 1 处理 HUID，线上公钥为 X.509 SPKI。`ECP_C2P_CHECK_SN` 将激活交给回调。 | 独立的天鹰 Keychain 身份，使用 CarWithin 自己的设备和应用字段。媒体签名必须能用本机公钥验证当前 HUID。未验证的能力位报 0。收到 SN 激活、TLS 升级或非零媒体令牌会结束尝试并记录原因。 |
 | 时间 | `ECP_C2P_QUERY_TIME.process`。`0x00010450` → `0x00010451`，JSON 含 UTC 毫秒 `time`、加当前时区偏移的毫秒 `currentTime`、时区 ID `currentTimeZone`。身份声明 `supportSyncCorrectTime` 后补 `dateTime`。频道 `21312`、`21313` 用 `dd:MM:yyyy HH:mm:ss:SSS`，其余用 `dd.MM.yyyy HH:mm:ss:SSS`。 | 春风标准分支在此前日志把该命令记为未命名。天鹰按实际收到的频道和能力独立应答，应用的时区和当日夏令时偏移参与计算。 |
-| 媒体协商 | `classes3.dex` → `Protocol.ReqBase`、`ReqConfigCapture`、`RlyConfigCapture`、`MediaProjectServerCtrlExecuteThread.processRequest`。8 字节媒体头。`48→49` 版本为 LE `5002,1`，`64→65` 空心跳，`16→17` 采集配置，`96→97` 扩展，`112→113` 开流。采集配置的宽高、帧率、编码、码率偏移为 `0/2/4/8/20`。扩展头为 32 字节，之后可能是 Base64 签名。SDK 普通路径按 16 像素对齐，响应体 8 字节，有非零扩展标志时为 9 字节。媒体应答令牌为 0。 | 使用仪表请求的单屏 H.264（编码字段 `2`）和尺寸、帧率、码率。保留可验证的零标志扩展应答。没有实车证据的电影模式、视区扩展、特殊屏形、多显示器或替代编码留待抓包。App 内部预览仍使用现有摩托车通用画布 `1280×720@30`。这是 CarPlay 输入，仪表尺寸完全由媒体请求决定。 |
+| 媒体协商 | `classes3.dex` → `Protocol.ReqBase`、`ReqConfigCapture`、`RlyConfigCapture`、`MediaProjectServerCtrlExecuteThread.processRequest`。8 字节媒体头。`48→49` 版本为 LE `5002,1`，`64→65` 空心跳，`16→17` 采集配置，`96→97` 扩展，`112→113` 开流。采集配置的宽高、帧率、编码、码率偏移为 `0/2/4/8/20`。扩展头为 32 字节，之后可能是 Base64 签名。SDK 普通路径按 16 像素对齐，响应体 8 字节，有非零扩展标志时为 9 字节。媒体应答令牌为 0。 | 使用仪表请求的单屏 H.264（编码字段 `2`）和尺寸、帧率、码率。普通扩展采用 APK 的应答结构，包括视区状态应答。电影模式、实际视区布局、特殊屏形、多显示器或替代编码留待抓包。App 内部预览仍使用现有摩托车通用画布 `1280×720@30`。这是 CarPlay 输入，仪表尺寸完全由媒体请求决定。 |
 | 视频 | `MediaProjectServerDataExecuteThread.receiveFirstCmd`、`runAsNormalMode` 和帧写入方法。普通模式 `wantFps=0` 时每条 `114` 拉一帧，有数据时写 LE32 长度加 H.264，缺帧时写 4 字节零。非零时普通模式按帧率推送。电影和调试路径有额外 8 字节时间戳等变体。 | 天鹰实现两条普通视频路径，首帧要求关键帧。`wantFps=0` 时本机 H.264 默认 25 FPS，码率为 0 时本机用 3 Mbit/s。属于 CarWithin 编码默认值，具体仪表持续收帧、SPS/PPS 及裁切仍待实测。春风继续使用现有逐帧逻辑。 |
 | 心跳、超时和重连 | `PXCBasePair.getHeartBeatFrequency`、`ECP_RECEIVE_HEART_BEAT`、`ReverseServerCtrlExecuteConnection.run`。C2P 收到 `0x70000000` 回 `0x70000001`，P2C 默认空闲 2 秒后发送。反向空闲循环还周期性探测不支持指令的应答。SDK 超时随传输和分支变化。 | 天鹰响应 C2P 和媒体心跳，在 P2C 每 2 秒发心跳。握手总等待 20 秒，控制或媒体读取最多 9 秒。断线会关闭本次所有监听和数据连接，以 1.5、3、5 秒间隔重试，首帧后重置重试计数。重试用新会话和同一个本机身份。 |
 
@@ -40,6 +40,7 @@ CarWithin 当前在 iPhone 上启动本机 CarPlay，接收画面并通过 PXC/E
 
 ## 验证与构建
 
+- 第二轮提交 `2d24a9f` 已在 Xcode 26.6 编译并生成新的未签名 IPA。SHA-256 为 `54ec4abb77aa97b37d91f235b07d88593acbc365c45e7be1b3b151cee759f954`，ZIP 完整性、arm64 App 和小组件均已核对。协议单测、真实 VideoToolbox／TCP 模拟仪表测试及 `Tools/test_tailing.sh` 的既有 PXC 回归均通过，包括春风媒体协商用例。[第二轮构建与测试](https://github.com/suooduo/CarWithin/actions/runs/47260994063)
 - Swift 6.2.4 已执行协议单测，覆盖时间应答、探测、控制帧、媒体参数与视频打包，以及重连退避和重置。
 - 第一轮 macOS 26 Intel 构建机已通过 `bash Tools/test_tianying_ts150c.sh`，用真实 TCP 回环和 Security.framework 测试通道建立、RSA 握手、独立 C2P 时间查询、媒体配置、P2C 心跳、超时、无效媒体身份、视频拉帧，以及断线后新会话推帧。此前 Windows 上的内存模拟也通过。
 - 所有 iOS App Swift 源码、测试的语法检查、Xcode 工程和本地化资源检查已通过。`PxcConnection`、`CfmotoOutput` 和现有套接字及身份实现与基线逐字一致，旧 6.2 寸代码和输出编号回归检查通过。
@@ -48,7 +49,7 @@ CarWithin 当前在 iPhone 上启动本机 CarPlay，接收画面并通过 PXC/E
 
 ## 选择与首次实测
 
-1. 下载此次 IPA 并用自己的签名方式安装到 iPhone，或在 macOS 用 Xcode 从源码构建和签名。确认本机 CarPlay 能使用有效配件身份启动。[源码构建和身份导入说明](../SOURCE-BUILD.md)
+1. 从第二轮构建下载 IPA 并用自己的签名方式安装到 iPhone，或在 macOS 用 Xcode 从源码构建和签名。确认本机 CarPlay 能使用有效配件身份启动。[源码构建和身份导入说明](../SOURCE-BUILD.md)
 2. 停车后打开仪表 **手机互联**，用 iPhone 加入仪表 Wi-Fi。退出原厂天鹰机车 App，允许 CarWithin 使用本地网络。
 3. 在 CarWithin 选 **设置 → 当前输出 → 天鹰 → 天鹰 TS150C（实验）**。在 **输出设置** 查看仪表 IP。可留空走发现，已知地址时直接填写。此前那台仪表是 `192.168.4.1`。
 4. 启动本机 CarPlay，保持前台。记录 `0x70000011`、C2P/P2C、身份应答、`0x00010451`、媒体身份验证、开流和首帧发送。以仪表实际出画并持续刷新作为通过标准。首次成功后，可断开再加入仪表 Wi-Fi 验证恢复。
