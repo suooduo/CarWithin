@@ -78,6 +78,21 @@ enum TianyingTS150CProtocolSmoke {
         request[29] = 1
         let push = try Wire.Media(request)
         precondition(!push.pullsFrames && push.encodingFPS == 24 && push.reply == pull.reply + Data([1]))
+
+        // Remainder 8 rounds down and remainder 9 rounds up in the original APK.
+        let sizes: [(UInt16, UInt16, UInt16, UInt16)] = [
+            (800, 480, 800, 480), (808, 489, 800, 496), (810, 490, 816, 496),
+        ]
+        for (width, height, alignedWidth, alignedHeight) in sizes {
+            var dimensions = Data()
+            dimensions.appendLE(width)
+            dimensions.appendLE(height)
+            request.replaceSubrange(0..<4, with: dimensions)
+            let media = try Wire.Media(request)
+            precondition(media.width == Int(alignedWidth) && media.height == Int(alignedHeight))
+            precondition(media.reply.uint16LE(4) == alignedWidth && media.reply.uint16LE(6) == alignedHeight)
+        }
+
         mustFail { _ = try Wire.Media(request.prefix(32)) }
         request[8] = 4
         mustFail { _ = try Wire.Media(request) }

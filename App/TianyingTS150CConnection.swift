@@ -271,8 +271,12 @@ final class TianyingTS150CConnection: @unchecked Sendable {
         }
         while true {
             let body: Data
+            let replyLog: String?
             switch request.command {
             case Wire.Auxiliary.configure:
+                let requestedSize = request.payload.count >= 4
+                    ? "\(request.payload.uint16LE(0))×\(request.payload.uint16LE(2))" : "缺失"
+                log("TCP\(ports.media) 收到媒体配置 16，仪表请求尺寸 \(requestedSize)，载荷 \(request.payload.count) 字节")
                 // The APK associates a media control socket with the display only after CONFIG_CAPTURE.
                 guard condition.withLock({ mediaSocket === socket }) || reserve(socket, in: \.mediaSocket) else { return }
                 let (current, previous) = condition.withLock { (peer, media) }
@@ -281,6 +285,7 @@ final class TianyingTS150CConnection: @unchecked Sendable {
                 do { try identity.verify(configuration.signature, huid: current.huid) }
                 catch {
                     try socket.write(TailingProtocol.auxiliary(Wire.Auxiliary.unauthorized, payload: Data("VerifyFail".utf8)))
+                    log("TCP\(ports.media) 媒体身份回显校验失败，已应答 0x7f03")
                     throw error
                 }
                 guard previous == nil || previous == configuration else {
@@ -293,18 +298,23 @@ final class TianyingTS150CConnection: @unchecked Sendable {
                     media = configuration
                     condition.broadcast()
                 }
-                log("已验证媒体身份并回应配置 \(configuration.width)×\(configuration.height)，仪表帧率字段 \(configuration.requestedFPS)")
+                log("TCP\(ports.media) 已回应媒体配置 17，\(configuration.width)×\(configuration.height)，H.264，仪表帧率字段 \(configuration.requestedFPS)，码率 \(configuration.bitrate) bit/s")
                 request = try readAuxiliary(socket, allowIdle: true)
                 continue
             case Wire.Auxiliary.version:
+                log("TCP\(ports.media) 收到媒体版本查询 48")
                 var version = Data()
                 version.appendLE(UInt32(5002))
                 version.appendLE(UInt32(1))
                 body = version
+                replyLog = "已回应媒体版本 49，5002/1"
             case Wire.Auxiliary.heartbeat:
                 body = Data()
+                replyLog = nil
             case Wire.Auxiliary.extend:
+                log("TCP\(ports.media) 收到媒体扩展协商 96，载荷 \(request.payload.count) 字节")
                 body = try Wire.extendedMediaReply(request.payload)
+                replyLog = "已回应媒体扩展协商 97，\(String(decoding: body, as: UTF8.self))"
             case Wire.Auxiliary.start:
                 guard let configuration = condition.withLock({ mediaSocket === socket ? media : nil }) else {
                     throw TailingError.protocolFailure("媒体配置前收到开流")
@@ -326,6 +336,7 @@ final class TianyingTS150CConnection: @unchecked Sendable {
                 continue
             }
             try socket.write(TailingProtocol.auxiliary(request.command + 1, payload: body))
+            if let replyLog { log("TCP\(ports.media) \(replyLog)") }
             request = try readAuxiliary(socket, allowIdle: condition.withLock { mediaSocket === socket })
         }
     }

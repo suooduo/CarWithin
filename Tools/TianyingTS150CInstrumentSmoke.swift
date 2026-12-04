@@ -75,18 +75,28 @@ enum TianyingTS150CInstrumentSmoke {
         }
     }
 
+    private final class LogFixture: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lines: [String] = []
+
+        func append(_ line: String) { lock.withLock { lines.append(line) } }
+
+        var messages: [String] { lock.withLock { lines } }
+    }
+
     private static func simulate(_ scenario: Scenario, probe: TailingSocket, ports: TianyingTS150CConnection.Ports,
                                  identity: TailingIdentity) throws {
         let phone = TianyingTS150CProtocol.Phone(package: "CarWithin.fixture", versionCode: 1, model: "Fixture", systemVersion: "0")
         let foreground = TianyingTS150CProtocol.AppDisplay(width: 1179, height: 2556, isForeground: true)
         let background = TianyingTS150CProtocol.AppDisplay(width: 1179, height: 2556, isForeground: false)
         let avc = VideoFixture()
+        let logs = LogFixture()
         let phoneSession = TianyingTS150CConnection(localIP: loopback, targetIP: loopback, phone: phone,
             appDisplay: scenario == .push ? background : foreground,
             ports: ports, identity: identity, prepareVideo: { configuration in
                 if scenario == .encoderFailure { throw TailingError.protocolFailure("fixture could not open encoder") }
                 try avc.prepare(configuration)
-            }, log: { _ in })
+            }, log: { logs.append($0) })
         defer { phoneSession.close() }
         let completion = Completion()
         let handshakeTimeout: TimeInterval = scenario == .timeout ? 0.15 : (scenario == .statusTimeout ? 15 : 6)
@@ -206,11 +216,22 @@ enum TianyingTS150CInstrumentSmoke {
         defer { versionProbe.close() }
         try versionProbe.write(TailingProtocol.auxiliary(48, token: 2015))
         let version = try readAuxiliary(versionProbe)
-        precondition(version.command == 49 && version.token == 0 && version.payload.uint32LE(0) == 5002)
+        precondition(version.command == 49 && version.token == 0 && version.payload.count == 8)
+        precondition(version.payload.uint32LE(0) == 5002 && version.payload.uint32LE(4) == 1)
+        // A second request on the same socket waits for the version reply log to be emitted.
+        try versionProbe.write(TailingProtocol.auxiliary(64))
+        let versionSocketHeartbeat = try readAuxiliary(versionProbe)
+        precondition(versionSocketHeartbeat.command == 65)
         let medium = try peer(port: ports.media)
         defer { medium.close() }
 
-        var config = Data([0x20, 0x03, 0xe0, 0x01])
+        let requestedWidth: UInt16 = scenario == .pull ? 810 : 800
+        let requestedHeight: UInt16 = scenario == .pull ? 490 : 480
+        let alignedWidth: UInt16 = scenario == .pull ? 816 : 800
+        let alignedHeight: UInt16 = scenario == .pull ? 496 : 480
+        var config = Data()
+        config.appendLE(requestedWidth)
+        config.appendLE(requestedHeight)
         config.appendLE(UInt32(scenario == .push ? 24 : 0))
         config.appendLE(UInt32(2))
         config.append(Data(repeating: 0, count: 20))
@@ -226,13 +247,14 @@ enum TianyingTS150CInstrumentSmoke {
         }
         let configuration = try readAuxiliary(medium)
         precondition(configuration.command == 17 && configuration.token == 0 && configuration.payload.count == 8)
+        precondition(configuration.payload.uint16LE(4) == alignedWidth && configuration.payload.uint16LE(6) == alignedHeight)
         versionProbe.close()
         try medium.write(TailingProtocol.auxiliary(64, token: 2015))
         let mediaHeartbeat = try readAuxiliary(medium)
         precondition(mediaHeartbeat.command == 65 && mediaHeartbeat.token == 0 && mediaHeartbeat.payload.isEmpty)
-        try medium.write(TailingProtocol.auxiliary(96, payload: Data(#"{"viewAreaConfig":{}}"#.utf8)))
+        try medium.write(TailingProtocol.auxiliary(96, payload: Data(#"{"viewAreaConfig":{},"supportFunction":2}"#.utf8)))
         let extended = try readAuxiliary(medium)
-        precondition(extended.command == 97 && extended.payload == Data(#"{"supportFunction":0,"viewAreaConfig":{"state":0}}"#.utf8))
+        precondition(extended.command == 97 && extended.payload == Data(#"{"supportFunction":2,"viewAreaConfig":{"state":0}}"#.utf8))
         let nextIdle = try readControl(reverse)
         precondition(nextIdle.command == 0)
         let idleReply = try TailingProtocol.control(0x80000010)
@@ -251,7 +273,18 @@ enum TianyingTS150CInstrumentSmoke {
         let video = try peer(port: ports.video)
         defer { video.close() }
         let negotiated = try completion.wait()
-        precondition(negotiated.width == 800 && negotiated.height == 480 && negotiated.pullsFrames == (scenario == .pull))
+        precondition(negotiated.width == Int(alignedWidth) && negotiated.height == Int(alignedHeight))
+        precondition(negotiated.pullsFrames == (scenario == .pull))
+        let mediaLogs = logs.messages
+        let expectedLogs = [
+            "收到媒体版本查询 48", "已回应媒体版本 49，5002/1",
+            "收到媒体配置 16，仪表请求尺寸 \(requestedWidth)×\(requestedHeight)",
+            "已回应媒体配置 17，\(alignedWidth)×\(alignedHeight)",
+            "收到媒体扩展协商 96", #"已回应媒体扩展协商 97，{"supportFunction":2,"viewAreaConfig":{"state":0}}"#,
+        ]
+        for message in expectedLogs {
+            precondition(mediaLogs.contains { $0.hasPrefix("TCP\(ports.media) \(message)") }, "missing media log: \(message)")
+        }
 
         if scenario == .pull {
             do { try phoneSession.waitForPull(timeout: 0.05); preconditionFailure("expected video request timeout") }

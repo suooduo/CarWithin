@@ -162,13 +162,19 @@ enum TianyingTS150CProtocol {
             guard data[index + 27] == 0 && data[index + 26] <= 2 else {
                 throw Unsupported.mode("多屏或特殊形状媒体配置")
             }
-            self.width = width & ~15
-            self.height = height & ~15
+            self.width = Self.alignedDimension(width)
+            self.height = Self.alignedDimension(height)
             requestedFPS = fps
             self.bitrate = bitrate == 0 ? 3_000_000 : bitrate
             extensionFlag = data[index + 29]
             let encoded = String(decoding: data.dropFirst(32), as: UTF8.self).filter { !$0.isWhitespace }
             self.signature = Data(base64Encoded: encoded) ?? Data()
+        }
+
+        private static func alignedDimension(_ dimension: Int) -> Int {
+            // ReqConfigCapture.getCarDisplay and useAreaCalculate with the default scale.
+            let lower = dimension & ~15
+            return dimension - lower > 8 ? lower + 16 : lower
         }
 
         var reply: Data {
