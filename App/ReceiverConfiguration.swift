@@ -50,6 +50,7 @@ struct ReceiverConfiguration {
     var zxmotoAddress: String?
     var zxmotoPort: UInt16 = 11111
     var tailingPhoneInfo: TailingPhoneInfo?
+    var tianyingAppDisplay: TianyingTS150CProtocol.AppDisplay?
     var carLinkRelayAddress: String?
     static let carLinkRelayPort: UInt16 = 24890
     /// Physical width declared to the iPhone; larger values fit more (smaller) icons per page.

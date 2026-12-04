@@ -1552,6 +1552,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         if let profile = outputMode.motorcycleProfile {
             config.motorcycleProfile = profile
+            if profile.transport == .tianyingTS150C {
+                let pixels = (view.window?.windowScene?.screen ?? UIScreen.main).nativeBounds.size
+                config.tianyingAppDisplay = TianyingTS150CProtocol.AppDisplay(
+                    width: Int(pixels.width), height: Int(pixels.height),
+                    isForeground: UIApplication.shared.applicationState != .background)
+            }
             if profile.usesEryaPorts {
                 config.eryaVideoPort = UInt16(eryaVideoPortField.text ?? "") ?? 0
                 config.eryaControlPort = UInt16(eryaControlPortField.text ?? "") ?? 0
@@ -2612,6 +2618,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if !waitingForNetwork { modeChanged() }
             return
         }
+        if outputMode == .tianyingTS150C { receiver.setTianyingAppForeground(true) }
         // Light/dark changes were ignored while off screen; send the current state once.
         DispatchQueue.main.async { [weak self] in self?.applyAppearance() }
     }
@@ -2621,6 +2628,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         updateCheckTask?.cancel()
         receiverBrowser.stop()
         guard running else { return }
+        if outputMode == .tianyingTS150C { receiver.setTianyingAppForeground(false) }
         // willResignActive may have failed to start it (e.g. the session was busy); try once more
         // before deciding the session cannot survive in the background.
         if keepAliveSwitch.isOn, !keepAlive.isRunning, keepAlive.start() { log(CWL("后台保持在进入后台时重试成功")) }

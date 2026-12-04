@@ -8,17 +8,22 @@ final class TianyingTS150COutput {
     private var session: Session?
 
     func start(localAddress: String, targetAddress: String, phone: TianyingTS150CProtocol.Phone,
+               appDisplay: TianyingTS150CProtocol.AppDisplay,
                onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
                requestKeyframe: @escaping () -> Void) {
         stop()
         let next = Session(localAddress: localAddress, targetAddress: targetAddress, phone: phone,
-                           onState: onState, onLog: onLog, requestKeyframe: requestKeyframe)
+                           appDisplay: appDisplay, onState: onState, onLog: onLog, requestKeyframe: requestKeyframe)
         session = next
         next.start()
     }
 
     func append(_ data: Data, codec: VideoCodec, keyframe: Bool) {
         if codec == .h264 { session?.append(data, keyframe: keyframe) }
+    }
+
+    func setAppForeground(_ isForeground: Bool) {
+        session?.setAppForeground(isForeground)
     }
 
     func stop() {
@@ -41,6 +46,7 @@ final class TianyingTS150COutput {
         private var stopped = false
         private var acceptingFrames = true
         private var connection: TianyingTS150CConnection?
+        private var appDisplay: Wire.AppDisplay
         private var queued = 0
         private var droppedPictures = false
         private var decodeResult: Result<CVPixelBuffer, Error>?
@@ -54,11 +60,13 @@ final class TianyingTS150COutput {
         private let canvas = InstrumentVideoCanvas()
 
         init(localAddress: String, targetAddress: String, phone: TianyingTS150CProtocol.Phone,
+             appDisplay: Wire.AppDisplay,
              onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
              requestKeyframe: @escaping () -> Void) {
             self.localAddress = localAddress
             self.targetAddress = targetAddress
             self.phone = phone
+            self.appDisplay = appDisplay
             self.onState = onState
             self.onLog = onLog
             self.requestKeyframe = requestKeyframe
@@ -133,17 +141,17 @@ final class TianyingTS150COutput {
 
         private func connectAndStream(local: String, target: String, ports: TianyingTS150CConnection.Ports,
                                       identity: TailingIdentity, onFirstFrame: () -> Void) throws {
-            let attempt = TianyingTS150CConnection(localIP: local, targetIP: target, phone: phone, ports: ports,
-                identity: identity, prepareVideo: { [weak self] media in
-                    guard let self else { throw TailingError.closed }
-                    try self.queue.sync { try self.prepareEncoder(media: media) }
-                }, log: { [weak self] in self?.log($0) })
-            let installed = lock.withLock {
-                guard !stopped else { return false }
-                connection = attempt
-                return true
+            let attempt = lock.withLock { () -> TianyingTS150CConnection? in
+                guard !stopped else { return nil }
+                let next = TianyingTS150CConnection(localIP: local, targetIP: target, phone: phone,
+                    appDisplay: appDisplay, ports: ports, identity: identity, prepareVideo: { [weak self] media in
+                        guard let self else { throw TailingError.closed }
+                        try self.queue.sync { try self.prepareEncoder(media: media) }
+                    }, log: { [weak self] in self?.log($0) })
+                connection = next
+                return next
             }
-            guard installed else { return }
+            guard let attempt else { return }
             defer {
                 attempt.close()
                 lock.withLock { if connection === attempt { connection = nil } }
@@ -276,6 +284,14 @@ final class TianyingTS150COutput {
 
         private func log(_ message: String) {
             if active { onLog("天鹰 TS150C \(message)") }
+        }
+
+        func setAppForeground(_ isForeground: Bool) {
+            lock.withLock {
+                guard appDisplay.isForeground != isForeground else { return }
+                appDisplay.isForeground = isForeground
+                connection?.updateAppDisplay(appDisplay)
+            }
         }
 
         func stop() {

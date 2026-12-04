@@ -7,9 +7,10 @@ enum TianyingTS150CProtocolSmoke {
     static func main() throws {
         try clock()
         try control()
+        try appStatus()
         try media()
         reconnect()
-        print("Tianying TS150C: clock, control, media and retry fixtures passed")
+        print("Tianying TS150C: clock, control, app status, media and retry fixtures passed")
     }
 
     private static func clock() throws {
@@ -43,6 +44,22 @@ enum TianyingTS150CProtocolSmoke {
         precondition(positive && !negative)
         let peer = try Wire.Peer(Data(#"{"HUID":"fixture","channel":"21343","supportFunction":1073741952}"#.utf8))
         precondition(peer.wifiQRCapability == 128)
+    }
+
+    private static func appStatus() throws {
+        let commands: [(Bool, UInt32)] = [(true, 0x20020), (false, 0x20030)]
+        for (isForeground, command) in commands {
+            let display = Wire.AppDisplay(width: 2556, height: 1179, isForeground: isForeground)
+            let packet = try display.packet()
+            precondition(packet.uint32LE(0) == command && packet.uint32LE(12) == 0)
+            precondition(packet.uint32LE(4) == UInt32(packet.count))
+            precondition(packet.uint32LE(8) == command ^ UInt32(packet.count))
+            let payload = try TailingProtocol.object(Data(packet.dropFirst(16)))
+            precondition(payload.count == 6)
+            precondition(payload["displayRotation"] as? Int == 0 && payload["mode"] as? Int == 2)
+            precondition(payload["width"] as? Int == 1179 && payload["height"] as? Int == 2556)
+            precondition(payload["enableAccessibility"] as? Bool == false && payload["enableAOAHid"] as? Bool == false)
+        }
     }
 
     private static func media() throws {

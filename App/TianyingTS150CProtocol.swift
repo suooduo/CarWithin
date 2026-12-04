@@ -27,6 +27,29 @@ enum TianyingTS150CProtocol {
         let systemVersion: String
     }
 
+    struct AppDisplay: Equatable {
+        let width: Int
+        let height: Int
+        var isForeground: Bool
+
+        init(width: Int, height: Int, isForeground: Bool) {
+            self.width = min(width, height)
+            self.height = max(width, height)
+            self.isForeground = isForeground
+        }
+
+        var command: UInt32 { isForeground ? Control.appForeground : Control.appBackground }
+
+        func packet() throws -> Data {
+            // ECP_P2C_APPSTATUS_BACKGROUND.setMode(2) reports the phone in portrait.
+            let payload = try TailingProtocol.json([
+                "displayRotation": 0, "width": width, "height": height,
+                "enableAccessibility": false, "enableAOAHid": false, "mode": 2,
+            ])
+            return try TailingProtocol.control(command, payload: payload)
+        }
+    }
+
     enum Control {
         static let c2p: UInt32 = 0x00010000
         static let p2c: UInt32 = 0x00020000
@@ -36,10 +59,13 @@ enum TianyingTS150CProtocol {
         static let carInfo: UInt32 = 0x00010460
         static let carCommands: UInt32 = 0x00010470
         static let enableEncryption: UInt32 = 0x000107c0
+        static let appForeground: UInt32 = 0x00020020
+        static let appBackground: UInt32 = 0x00020030
         static let idleProbe: UInt32 = 0
         static let heartbeat: UInt32 = 0x70000000
         static let probe: UInt32 = 0x70000010
         static let unsupported: UInt32 = 0x80000010
+        static let responseError: UInt32 = 0x80000020
     }
 
     enum Auxiliary {

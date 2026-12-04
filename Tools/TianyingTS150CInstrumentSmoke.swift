@@ -15,14 +15,14 @@ enum TianyingTS150CInstrumentSmoke {
             media: reserved[1].localPort, video: reserved[2].localPort, probe: probe.localPort)
         reserved.forEach { $0.close() }
         let identity = try TailingIdentity(key: TianyingTS150CIdentity.generateKey(), phoneID: UUID().uuidString)
-        for scenario in [Scenario.probeRejected, .timeout, .badSignature, .encoderFailure, .pull, .push] {
+        for scenario in [Scenario.probeRejected, .timeout, .badStatusReply, .statusTimeout, .badSignature, .encoderFailure, .pull, .push] {
             FileHandle.standardError.write(Data("Tianying TS150C TCP scenario: \(scenario)\n".utf8))
             try simulate(scenario, probe: probe, ports: ports, identity: identity)
         }
-        print("Tianying TS150C: probe refusal, idle channels, clock, authentication, AVC push/pull and reconnect passed")
+        print("Tianying TS150C: probe refusal, P2C status before media, idle channels, clock, authentication, AVC push/pull and reconnect passed")
     }
 
-    private enum Scenario { case probeRejected, timeout, badSignature, encoderFailure, pull, push }
+    private enum Scenario { case probeRejected, timeout, badStatusReply, statusTimeout, badSignature, encoderFailure, pull, push }
 
     private final class VideoFixture: @unchecked Sendable {
         private let lock = NSLock()
@@ -69,8 +69,8 @@ enum TianyingTS150CInstrumentSmoke {
             signal.signal()
         }
 
-        func wait() throws -> TianyingTS150CProtocol.Media {
-            guard signal.wait(timeout: .now() + 6) == .success else { throw TailingError.timeout("fixture did not finish") }
+        func wait(timeout: TimeInterval = 6) throws -> TianyingTS150CProtocol.Media {
+            guard signal.wait(timeout: .now() + timeout) == .success else { throw TailingError.timeout("fixture did not finish") }
             return try lock.withLock { try result!.get() }
         }
     }
@@ -78,16 +78,20 @@ enum TianyingTS150CInstrumentSmoke {
     private static func simulate(_ scenario: Scenario, probe: TailingSocket, ports: TianyingTS150CConnection.Ports,
                                  identity: TailingIdentity) throws {
         let phone = TianyingTS150CProtocol.Phone(package: "CarWithin.fixture", versionCode: 1, model: "Fixture", systemVersion: "0")
+        let foreground = TianyingTS150CProtocol.AppDisplay(width: 1179, height: 2556, isForeground: true)
+        let background = TianyingTS150CProtocol.AppDisplay(width: 1179, height: 2556, isForeground: false)
         let avc = VideoFixture()
         let phoneSession = TianyingTS150CConnection(localIP: loopback, targetIP: loopback, phone: phone,
+            appDisplay: scenario == .push ? background : foreground,
             ports: ports, identity: identity, prepareVideo: { configuration in
                 if scenario == .encoderFailure { throw TailingError.protocolFailure("fixture could not open encoder") }
                 try avc.prepare(configuration)
             }, log: { _ in })
         defer { phoneSession.close() }
         let completion = Completion()
+        let handshakeTimeout: TimeInterval = scenario == .timeout ? 0.15 : (scenario == .statusTimeout ? 15 : 6)
         DispatchQueue.global().async {
-            completion.finish(Result { try phoneSession.start(timeout: scenario == .timeout ? 0.15 : 4) })
+            completion.finish(Result { try phoneSession.start(timeout: handshakeTimeout) })
         }
 
         let cancelAccept = DispatchWorkItem { probe.close() }
@@ -154,6 +158,49 @@ enum TianyingTS150CInstrumentSmoke {
         try control.write(TailingProtocol.control(0x0001ff00))
         let unsupported = try readControl(control)
         precondition(unsupported.command == 0x80000010 && unsupported.payload.isEmpty)
+
+        // This instrument waits for a phone status before opening any media socket.
+        let status = try readControl(reverse)
+        precondition(status.command == (scenario == .push ? 0x20030 : 0x20020) && status.identifier == 0)
+        let display = try TailingProtocol.object(status.payload)
+        precondition(display["mode"] as? Int == 2 && display["displayRotation"] as? Int == 0)
+        precondition(display["width"] as? Int == 1179 && display["height"] as? Int == 2556)
+        if scenario == .badStatusReply {
+            try reverse.write(TailingProtocol.control(0x20031))
+            do { _ = try completion.wait(); preconditionFailure("expected invalid P2C status reply to close the attempt") }
+            catch TailingError.channel(let name, let cause) {
+                precondition(name.contains("TCP\(ports.control)") && cause.localizedDescription.contains("0x20031"))
+            }
+            return
+        }
+        if scenario == .statusTimeout {
+            do { _ = try completion.wait(timeout: 12); preconditionFailure("expected P2C status reply timeout") }
+            catch TailingError.channel(let name, let cause) {
+                guard let error = cause as? TailingError, case .timeout(let detail) = error else { throw cause }
+                precondition(name.contains("TCP\(ports.control)") && detail.contains("0x20020"))
+            }
+            return
+        }
+        if scenario == .pull {
+            phoneSession.updateAppDisplay(background)
+            do { _ = try reverse.readExactly(1, timeout: 0.05); preconditionFailure("overlapping P2C requests") }
+            catch TailingError.timeout { }
+        }
+        try reverse.write(TailingProtocol.control(status.command + 1))
+        if scenario == .pull {
+            let backgroundStatus = try readControl(reverse)
+            precondition(backgroundStatus.command == 0x20030 && backgroundStatus.payload == status.payload)
+            try reverse.write(TailingProtocol.control(0x20031))
+            phoneSession.updateAppDisplay(foreground)
+            let foregroundStatus = try readControl(reverse)
+            precondition(foregroundStatus.command == 0x20020)
+            try reverse.write(TailingProtocol.control(0x80000010))
+        } else if scenario == .push {
+            phoneSession.updateAppDisplay(foreground)
+            let foregroundStatus = try readControl(reverse)
+            precondition(foregroundStatus.command == 0x20020)
+            try reverse.write(TailingProtocol.control(0x80000020))
+        }
 
         let versionProbe = try peer(port: ports.media)
         defer { versionProbe.close() }

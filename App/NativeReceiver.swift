@@ -133,6 +133,10 @@ final class NativeReceiver {
         queue.async { [weak self] in self?.ninebot.navigationConfirmed() }
     }
 
+    func setTianyingAppForeground(_ isForeground: Bool) {
+        queue.async { [weak self] in self?.tianyingTS150C.setAppForeground(isForeground) }
+    }
+
     func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, advertise: Bool = true,
                preferredViewer: UUID? = nil, requestNinebotNavigation: (() -> Void)? = nil) {
         let listening = onListening
@@ -214,8 +218,12 @@ final class NativeReceiver {
                     let phone = TianyingTS150CProtocol.Phone(package: source?.package ?? Bundle.main.bundleIdentifier ?? "CarWithin",
                         versionCode: source?.versionCode ?? 0, model: source?.model ?? "iPhone",
                         systemVersion: source?.systemVersion ?? ProcessInfo.processInfo.operatingSystemVersionString)
-                    self.tianyingTS150C.start(localAddress: configuration.address, targetAddress: address, phone: phone,
-                        onState: state, onLog: log, requestKeyframe: keyframe)
+                    if let display = configuration.tianyingAppDisplay {
+                        self.tianyingTS150C.start(localAddress: configuration.address, targetAddress: address, phone: phone,
+                            appDisplay: display, onState: state, onLog: log, requestKeyframe: keyframe)
+                    } else {
+                        state("天鹰 TS150C 无法读取手机屏幕尺寸")
+                    }
                 } else if profile.transport == .kove800XEY {
                     self.kove800XEY.start(targetAddress: address.isEmpty ? profile.defaultAddress : address,
                                           width: profile.width, height: profile.height, onState: state, onLog: log, requestKeyframe: keyframe)

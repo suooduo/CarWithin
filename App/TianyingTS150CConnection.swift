@@ -29,6 +29,8 @@ final class TianyingTS150CConnection: @unchecked Sendable {
     private var identitySocket: TailingSocket?
     private var reverse: TailingSocket?
     private var reverseReady = false
+    private var appDisplay: Wire.AppDisplay
+    private var appStatusReply: String?
     private var mediaSocket: TailingSocket?
     private var video: TailingSocket?
     private var peer: Wire.Peer?
@@ -37,12 +39,14 @@ final class TianyingTS150CConnection: @unchecked Sendable {
     private var timeReplied = false
     private var pulls = 0
 
-    init(localIP: String, targetIP: String, phone: TianyingTS150CProtocol.Phone, ports: Ports = Ports(),
+    init(localIP: String, targetIP: String, phone: TianyingTS150CProtocol.Phone,
+         appDisplay: TianyingTS150CProtocol.AppDisplay, ports: Ports = Ports(),
          identity: TailingIdentity, prepareVideo: @escaping (TianyingTS150CProtocol.Media) throws -> Void,
          log: @escaping (String) -> Void) {
         self.localIP = localIP
         self.targetIP = targetIP
         self.phone = phone
+        self.appDisplay = appDisplay
         self.ports = ports
         self.identity = identity
         self.prepareVideo = prepareVideo
@@ -67,7 +71,7 @@ final class TianyingTS150CConnection: @unchecked Sendable {
                 try checkLocked()
                 if let media, peer != nil, reverseReady, started, video != nil { return media }
                 guard condition.wait(until: deadline) else {
-                    throw TailingError.timeout("天鹰仪表协商：身份=\(peer != nil)，P2C=\(reverseReady)，时间应答=\(timeReplied)，媒体配置=\(media != nil)，开流=\(started)，视频=\(video != nil)")
+                    throw TailingError.timeout("天鹰仪表协商：身份=\(peer != nil)，P2C=\(reverseReady)，状态应答=\(appStatusReply ?? "无")，时间应答=\(timeReplied)，媒体配置=\(media != nil)，开流=\(started)，视频=\(video != nil)")
                 }
             }
         }
@@ -122,7 +126,7 @@ final class TianyingTS150CConnection: @unchecked Sendable {
             try socket.write(Wire.controlReply(to: first))
             condition.withLock { reverseReady = true; condition.broadcast() }
             log("P2C 通道已应答 0x00020001")
-            try sendHeartbeats(socket)
+            try runReverseChannel(socket)
             return
         default:
             log(String(format: "丢弃首个控制命令为 0x%08x 的 TCP 连接", first.command))
@@ -176,13 +180,31 @@ final class TianyingTS150CConnection: @unchecked Sendable {
         }
     }
 
-    private func sendHeartbeats(_ socket: TailingSocket) throws {
+    func updateAppDisplay(_ display: TianyingTS150CProtocol.AppDisplay) {
+        condition.withLock {
+            guard appDisplay != display else { return }
+            appDisplay = display
+            condition.broadcast()
+        }
+    }
+
+    private func runReverseChannel(_ socket: TailingSocket) throws {
+        var sentDisplay: Wire.AppDisplay?
         var idleCount = 0
         while true {
             let deadline = Date().addingTimeInterval(Wire.heartbeatInterval)
-            try condition.withLock {
-                while Date() < deadline && !closed { _ = condition.wait(until: deadline) }
+            let display = try condition.withLock { () throws -> Wire.AppDisplay? in
+                while appDisplay == sentDisplay && !closed && Date() < deadline {
+                    _ = condition.wait(until: deadline)
+                }
                 try checkLocked()
+                return appDisplay == sentDisplay ? nil : appDisplay
+            }
+            // Status commands and idle traffic share a single request/reply stream.
+            if let display {
+                try sendAppStatus(display, on: socket)
+                sentDisplay = display
+                continue
             }
             if idleCount == 0 {
                 try socket.write(TailingProtocol.control(Wire.Control.idleProbe))
@@ -197,6 +219,25 @@ final class TianyingTS150CConnection: @unchecked Sendable {
             }
             idleCount = (idleCount + 1) % 7
         }
+    }
+
+    private func sendAppStatus(_ display: Wire.AppDisplay, on socket: TailingSocket) throws {
+        let command = String(format: "0x%05x", display.command)
+        try socket.write(display.packet())
+        log("P2C 已发送投屏状态 \(command)，mode=2，手机 \(display.width)×\(display.height)")
+        let response: TailingProtocol.Control
+        do { response = try readControl(socket) }
+        catch TailingError.timeout { throw TailingError.timeout("等待天鹰 P2C 投屏状态 \(command) 应答") }
+        let reply = String(format: "0x%05x", response.command)
+        let result: String
+        switch response.command {
+        case display.command + 1: result = ""
+        case Wire.Control.unsupported: result = "（仪表不支持该命令）"
+        case Wire.Control.responseError: result = "（仪表返回命令错误）"
+        default: throw TailingError.protocolFailure("P2C 投屏状态 \(command) 收到非预期应答 \(reply)")
+        }
+        condition.withLock { appStatusReply = reply }
+        log("P2C 投屏状态 \(command) 收到 \(reply)\(result)")
     }
 
     private func receiveIdleProbeReply(_ socket: TailingSocket) throws {
