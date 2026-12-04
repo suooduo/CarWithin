@@ -19,9 +19,11 @@ enum TianyingTS150CInstrumentSmoke {
             FileHandle.standardError.write(Data("Tianying TS150C TCP scenario: \(scenario)\n".utf8))
             try simulate(scenario, probe: probe, ports: ports, identity: identity)
         }
-        print("Tianying TS150C: probe refusal, P2C status before media, idle channels, clock, authentication, AVC push/pull and reconnect passed")
-        try verifyOutputPipeline(probe: probe, ports: ports, identity: identity)
+        print("Tianying TS150C: probe refusal, P2C status and conditional mirror entry, idle channels, clock, authentication, AVC push/pull and reconnect passed")
+        try verifyOutputPipeline(probe: probe, ports: ports, identity: identity, requestedFPS: 0)
         print("Tianying TS150C: CarPlay AVC decode, resizing, TCP video, first-frame timings and stall recovery passed")
+        try verifyOutputPipeline(probe: probe, ports: ports, identity: identity, requestedFPS: 24)
+        print("Tianying TS150C: CarPlay source delayed past 9 seconds, empty push frames and first decodable TCP keyframe passed")
     }
 
     private enum Scenario { case probeRejected, timeout, badStatusReply, statusTimeout, badSignature, encoderFailure, pull, push }
@@ -166,21 +168,6 @@ enum TianyingTS150CInstrumentSmoke {
         try selectChannel(reverse, command: 0x00020000)
         try selectChannel(timeChannel, command: 0x00010000)
 
-        let signature = try exchangeIdentity(control, identity: identity)
-
-        try timeChannel.write(TailingProtocol.control(0x00010450))
-        let clock = try readControl(timeChannel)
-        precondition(clock.command == 0x00010451)
-        let clockFields = try TailingProtocol.object(clock.payload)
-        precondition(clockFields["dateTime"] is String && clockFields["currentTimeZone"] is String)
-        timeChannel.close()
-        try control.write(TailingProtocol.control(0x00010470, identifier: 5, payload: Data("{}".utf8)))
-        let commandsReply = try readControl(control)
-        precondition(commandsReply.command == 0x00010471 && commandsReply.identifier == 0 && commandsReply.payload.isEmpty)
-        try control.write(TailingProtocol.control(0x0001ff00))
-        let unsupported = try readControl(control)
-        precondition(unsupported.command == 0x80000010 && unsupported.payload.isEmpty)
-
         // This instrument waits for a phone status before opening any media socket.
         let status = try readControl(reverse)
         precondition(status.command == (scenario == .push ? 0x20030 : 0x20020) && status.identifier == 0)
@@ -223,6 +210,47 @@ enum TianyingTS150CInstrumentSmoke {
             precondition(foregroundStatus.command == 0x20020)
             try reverse.write(TailingProtocol.control(0x80000020))
         }
+
+        let channel: String
+        switch scenario {
+        case .push: channel = "5414"
+        case .encoderFailure: channel = "5417"
+        case .badSignature: channel = "5418"
+        default: channel = "21343"
+        }
+        let signature: Data
+        if scenario == .pull {
+            // This simulated instrument waits for mirror entry before sending its C2P identity.
+            phoneSession.requestMirrorProjection()
+            try acknowledgeMirrorPage(reverse)
+            try acknowledgeSwitchFront(reverse)
+            signature = try exchangeIdentity(control, identity: identity, channel: channel)
+        } else {
+            // When the identity is already known, the original SDK skips the switch on these channels.
+            signature = try exchangeIdentity(control, identity: identity, channel: channel)
+            phoneSession.requestMirrorProjection()
+            try acknowledgeMirrorPage(reverse, reply: scenario == .push ? 0x80000010 : 0x20401)
+        }
+        // A repeated readiness event must not enqueue either mirror command again.
+        phoneSession.requestMirrorProjection()
+        let nextIdle = try readControl(reverse)
+        precondition(nextIdle.command == 0, "unexpected P2C command after mirror entry on channel \(channel)")
+        let idleReply = try TailingProtocol.control(0x80000010)
+        try reverse.write(idleReply.prefix(1))
+        try reverse.write(Data(idleReply.dropFirst()))
+
+        try timeChannel.write(TailingProtocol.control(0x00010450))
+        let clock = try readControl(timeChannel)
+        precondition(clock.command == 0x00010451)
+        let clockFields = try TailingProtocol.object(clock.payload)
+        precondition(clockFields["dateTime"] is String && clockFields["currentTimeZone"] is String)
+        timeChannel.close()
+        try control.write(TailingProtocol.control(0x00010470, identifier: 5, payload: Data("{}".utf8)))
+        let commandsReply = try readControl(control)
+        precondition(commandsReply.command == 0x00010471 && commandsReply.identifier == 0 && commandsReply.payload.isEmpty)
+        try control.write(TailingProtocol.control(0x0001ff00))
+        let unsupported = try readControl(control)
+        precondition(unsupported.command == 0x80000010 && unsupported.payload.isEmpty)
 
         let versionProbe = try peer(port: ports.media)
         defer { versionProbe.close() }
@@ -267,12 +295,6 @@ enum TianyingTS150CInstrumentSmoke {
         try medium.write(TailingProtocol.auxiliary(96, payload: Data(#"{"viewAreaConfig":{},"supportFunction":2}"#.utf8)))
         let extended = try readAuxiliary(medium)
         precondition(extended.command == 97 && extended.payload == Data(#"{"supportFunction":2,"viewAreaConfig":{"state":0}}"#.utf8))
-        let nextIdle = try readControl(reverse)
-        precondition(nextIdle.command == 0)
-        let idleReply = try TailingProtocol.control(0x80000010)
-        try reverse.write(idleReply.prefix(1))
-        try reverse.write(Data(idleReply.dropFirst()))
-
         try medium.write(TailingProtocol.auxiliary(112, token: 2015))
         let started = try readAuxiliary(medium)
         if scenario == .encoderFailure {
@@ -360,11 +382,10 @@ enum TianyingTS150CInstrumentSmoke {
     }
 
     private static func verifyOutputPipeline(probe: TailingSocket, ports: TianyingTS150CConnection.Ports,
-                                             identity: TailingIdentity) throws {
+                                             identity: TailingIdentity, requestedFPS: UInt32) throws {
         let source = VideoFixture()
         try source.prepare(width: 320, height: 240)
         let input = try source.keyframe(width: 320, height: 240, shade: 64)
-        let recovery = try source.keyframe(width: 320, height: 240, seconds: 1, shade: 192)
         let logs = LogFixture()
         let requestMarker = "fixture requested a source keyframe"
         let output = TianyingTS150COutput(locateInstrument: { _, _ in
@@ -375,6 +396,9 @@ enum TianyingTS150CInstrumentSmoke {
             appDisplay: .init(width: 1179, height: 2556, isForeground: true), onState: { _ in },
             onLog: { logs.append($0) }, requestKeyframe: { logs.append(requestMarker) })
         defer { output.stop() }
+        // The iPhone can finish SETUP, or finish both SETUP and TEARDOWN, before P2C connects.
+        output.requestMirrorProjection()
+        if requestedFPS > 0 { output.endMirrorProjection() }
         let cancelAccept = DispatchWorkItem { probe.close() }
         DispatchQueue.global().asyncAfter(deadline: .now() + 4, execute: cancelAccept)
         defer { cancelAccept.cancel() }
@@ -395,12 +419,16 @@ enum TianyingTS150CInstrumentSmoke {
         let status = try readControl(reverse)
         precondition(status.command == 0x20020)
         try reverse.write(TailingProtocol.control(0x20021))
+        if requestedFPS == 0 {
+            try acknowledgeMirrorPage(reverse)
+            try acknowledgeSwitchFront(reverse)
+        }
         let signature = try exchangeIdentity(control, identity: identity)
 
         var configuration = Data()
         configuration.appendLE(UInt16(810))
         configuration.appendLE(UInt16(490))
-        configuration.appendLE(UInt32(0))
+        configuration.appendLE(requestedFPS)
         configuration.appendLE(UInt32(2))
         configuration.append(Data(repeating: 0, count: 20))
         configuration.append(signature.base64EncodedData())
@@ -415,16 +443,36 @@ enum TianyingTS150CInstrumentSmoke {
         let video = try peer(port: ports.video)
         defer { video.close() }
         _ = try logs.waitFor(requestMarker)
+        if requestedFPS > 0 {
+            // Keep the original connections alive beyond the old nine-second first-frame timeout.
+            // The peer never sends 114 on the push socket.
+            let deadline = ProcessInfo.processInfo.systemUptime + TianyingTS150CProtocol.receiveTimeout + 0.5
+            repeat {
+                let empty = try video.readExactly(4, timeout: 2)
+                precondition(empty == Data([0, 0, 0, 0]), "expected an LE32 empty record before the source was ready")
+                try answerIdleOrHeartbeat(reverse)
+            } while ProcessInfo.processInfo.systemUptime < deadline
+            precondition(!logs.messages.contains { $0.contains("已发送首个 H.264 关键帧") })
+            // Receiving even an empty video record puts the instrument in projection mode.
+            output.requestMirrorProjection()
+            try acknowledgeMirrorPage(reverse)
+        }
         output.append(input, codec: .h264, keyframe: true)
         let sourceLog = try logs.waitFor("CarPlay 首帧解码完成")
         precondition(sourceLog.contains("320×240") && sourceLog.contains("解码耗时") && sourceLog.contains(" ms"))
-        let first = try pullFrame(video)
-        let pullLog = try logs.waitFor("收到仪表首次拉帧 114")
+        let first = requestedFPS == 0 ? try pullFrame(video) : try readFirstPushedFrame(video)
         let sendLog = try logs.waitFor("已发送首个 H.264 关键帧")
-        precondition(pullLog.contains("视频通道就绪后") && pullLog.contains(" ms"))
         precondition(sendLog.contains("媒体就绪后") && sendLog.contains("TCP 写入") && sendLog.contains(" ms"))
         try verifyFrame(first, width: 816, height: 496)
+        if requestedFPS > 0 {
+            try answerIdleOrHeartbeat(reverse) // An already-projecting instrument gets no switch-front command.
+            precondition(!logs.messages.contains { $0.contains("收到仪表首次拉帧") })
+            precondition(logs.messages.filter { $0.contains("已发送首个零长度帧") }.count == 1)
+            return
+        }
 
+        let pullLog = try logs.waitFor("收到仪表首次拉帧 114")
+        precondition(pullLog.contains("视频通道就绪后") && pullLog.contains(" ms"))
         Thread.sleep(forTimeInterval: TianyingTS150CProtocol.sourceStallInterval + 0.1)
         let idle = try readControl(reverse)
         precondition(idle.command == 0)
@@ -435,10 +483,30 @@ enum TianyingTS150CInstrumentSmoke {
         _ = try pullFrame(video)
         precondition(logs.messages.filter { $0.contains("CarPlay 源画面停更") }.count == 1)
         precondition(logs.messages.filter { $0 == requestMarker }.count == 2)
+        let recovery = try source.keyframe(width: 320, height: 240, seconds: 1, shade: 192)
         output.append(recovery, codec: .h264, keyframe: true)
         _ = try logs.waitFor("CarPlay 源画面已恢复")
         _ = try pullFrame(video)
         precondition(logs.messages.filter { $0.contains("收到仪表首次拉帧") }.count == 1)
+        // A new authenticated screen SETUP on the same instrument connection announces the
+        // page again. With video already delivered, a second switch-front would be incorrect.
+        try answerIdleOrHeartbeat(reverse)
+        output.endMirrorProjection()
+        output.requestMirrorProjection()
+        try acknowledgeMirrorPage(reverse)
+        try answerIdleOrHeartbeat(reverse)
+    }
+
+    private static func readFirstPushedFrame(_ video: TailingSocket) throws -> Data {
+        let deadline = ProcessInfo.processInfo.systemUptime + 4
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            let prefix = try video.readExactly(4, timeout: 2)
+            let length = Int(prefix.uint32LE(0))
+            if length > 0 {
+                return try video.readExactly(length, timeout: 2)
+            }
+        }
+        throw TailingError.timeout("fixture waiting for the first nonempty pushed frame")
     }
 
     private static func pullFrame(_ video: TailingSocket) throws -> Data {
@@ -472,8 +540,33 @@ enum TianyingTS150CInstrumentSmoke {
         precondition(CVPixelBufferGetWidth(image) == width && CVPixelBufferGetHeight(image) == height)
     }
 
-    private static func exchangeIdentity(_ control: TailingSocket, identity: TailingIdentity) throws -> Data {
-        let hu = try TailingProtocol.json(["HUID": fakeHUID, "channel": "21343", "supportConnect": 768,
+    private static func acknowledgeMirrorPage(_ reverse: TailingSocket, reply: UInt32 = 0x20401) throws {
+        let request = try readControl(reverse)
+        precondition(request.command == 0x20400 && request.identifier == 0)
+        let fields = try TailingProtocol.object(request.payload)
+        precondition(fields.count == 3 && fields["page"] as? Int == 101
+            && fields["status"] as? Int == 1 && fields["type"] as? Int == 2048)
+        do { _ = try reverse.readExactly(1, timeout: 0.05); preconditionFailure("overlapping mirror P2C requests") }
+        catch TailingError.timeout { }
+        try reverse.write(TailingProtocol.control(reply))
+    }
+
+    private static func acknowledgeSwitchFront(_ reverse: TailingSocket) throws {
+        let request = try readControl(reverse)
+        precondition(request.command == 0x201d0 && request.identifier == 0 && request.payload.isEmpty)
+        try reverse.write(TailingProtocol.control(0x201d1))
+    }
+
+    private static func answerIdleOrHeartbeat(_ reverse: TailingSocket) throws {
+        let request = try readControl(reverse)
+        precondition(request.command == 0 || request.command == 0x70000000,
+            String(format: "unexpected P2C command 0x%08x", request.command))
+        try reverse.write(TailingProtocol.control(request.command == 0 ? 0x80000010 : 0x70000001))
+    }
+
+    private static func exchangeIdentity(_ control: TailingSocket, identity: TailingIdentity,
+                                         channel: String = "21343") throws -> Data {
+        let hu = try TailingProtocol.json(["HUID": fakeHUID, "channel": channel, "supportConnect": 768,
             "supportFunction": 128, "transportType": 2, "pxcVersion": "1.0.2", "supportSyncCorrectTime": true])
         try control.write(TailingProtocol.control(0x00010010, payload: hu))
         let client = try readControl(control)

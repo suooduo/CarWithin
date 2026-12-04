@@ -253,6 +253,7 @@ final class CarPlayMediaSession {
         armFirstVideoRecovery()
     }
     var hasEventChannel: Bool { event != nil && eventCipher != nil }
+    var hasConfiguredScreen: Bool { videoListener != nil }
     /// Full multitouch state: every slot is reported each time; missing slots report up.
     func touch(_ contacts: [CarPlayInfo.TouchContact]) {
         _ = sendHID(CarPlayInfo.HID.touch, CarPlayInfo.touchReport(contacts), label: CWL("触控"))

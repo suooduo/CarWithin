@@ -14,7 +14,7 @@ CarWithin 公开 `xmz28/CarWithin` 的 `65c7096` 是本次开发基线。该仓�
 | 时间 | `ECP_C2P_QUERY_TIME.process`。`0x00010450` → `0x00010451`，JSON 含 UTC 毫秒 `time`、加当前时区偏移的毫秒 `currentTime`、时区 ID `currentTimeZone`。身份声明 `supportSyncCorrectTime` 后补 `dateTime`。频道 `21312`、`21313` 用 `dd:MM:yyyy HH:mm:ss:SSS`，其余用 `dd.MM.yyyy HH:mm:ss:SSS`。 | 春风标准分支在此前日志把该命令记为未命名。天鹰按实际收到的频道和能力独立应答，应用的时区和当日夏令时偏移参与计算。 |
 | 媒体协商 | `classes3.dex` → `Protocol.ReqBase`、`ReqConfigCapture`、`RlyConfigCapture`、`MediaProjectServerCtrlExecuteThread.processRequest`。8 字节媒体头。`48→49` 版本为 LE `5002,1`，`64→65` 空心跳，`16→17` 采集配置，`96→97` 扩展，`112→113` 开流。采集配置的宽高、帧率、编码、码率偏移为 `0/2/4/8/20`。扩展头为 32 字节，之后可能是 Base64 签名。SDK 普通路径按 16 像素对齐，响应体 8 字节，有非零扩展标志时为 9 字节。媒体应答令牌为 0。 | 使用仪表请求的单屏 H.264（编码字段 `2`）和尺寸、帧率、码率。普通扩展采用 APK 的应答结构，包括视区状态应答。电影模式、实际视区布局、特殊屏形、多显示器或替代编码留待抓包。App 内部预览仍使用现有摩托车通用画布 `1280×720@30`。这是 CarPlay 输入，仪表尺寸完全由媒体请求决定。 |
 | 视频 | `MediaProjectServerDataExecuteThread.receiveFirstCmd`、`runAsNormalMode` 和帧写入方法。普通模式 `wantFps=0` 时每条 `114` 拉一帧，有数据时写 LE32 长度加 H.264，缺帧时写 4 字节零。非零时普通模式按帧率推送。电影和调试路径有额外 8 字节时间戳等变体。 | 天鹰实现两条普通视频路径，首帧要求关键帧。`wantFps=0` 时本机 H.264 默认 25 FPS，码率为 0 时本机用 3 Mbit/s。属于 CarWithin 编码默认值，具体仪表持续收帧、SPS/PPS 及裁切仍待实测。春风继续使用现有逐帧逻辑。 |
-| 心跳、超时和重连 | `PXCBasePair.getHeartBeatFrequency`、`ECP_RECEIVE_HEART_BEAT`、`ReverseServerCtrlExecuteConnection.run`。C2P 收到 `0x70000000` 回 `0x70000001`，P2C 默认空闲 2 秒后发送。反向空闲循环还周期性探测不支持指令的应答。SDK 超时随传输和分支变化。 | 天鹰响应 C2P 和媒体心跳，在 P2C 每 2 秒发心跳。握手总等待 20 秒，初始读包、半包、首帧等待及 P2C 应答保留 9 秒限制。断线会关闭本次所有监听和数据连接，以 1.5、3、5 秒间隔重试，首帧后重置重试计数。重试用新会话和同一个本机身份。 |
+| 心跳、超时和重连 | `PXCBasePair.getHeartBeatFrequency`、`ECP_RECEIVE_HEART_BEAT`、`ReverseServerCtrlExecuteConnection.run`。C2P 收到 `0x70000000` 回 `0x70000001`，P2C 默认空闲 2 秒后发送。反向空闲循环还周期性探测不支持指令的应答。SDK 超时随传输和分支变化。 | 天鹰响应 C2P 和媒体心跳，在 P2C 每 2 秒发心跳。握手总等待 20 秒，初始读包、半包、拉帧模式的首帧等待及 P2C 应答保留 9 秒限制。推帧等待首个图像期间按协商帧率发零长度记录。断线会关闭本次所有监听和数据连接，以 1.5、3、5 秒间隔重试，首个图像发出后重置重试计数。 |
 
 原厂 Flutter 的 `startPXC` 在 `classes6.dex` 进入 `com.btcl.tianying.MainActivity`，调用 `EcManager.startPXC` 和 `DisplayService.startListen`，确认 Java SDK 路径有实际应用入口。APK 还包含 `libEPSDK.so`、`libJNICodec.so`、`libhud_protocol.so` 等原生库。已检查 arm64 库的 JNI 和符号，确认 `libEPSDK.so` 含独立 EasyConn 配置与连接实现，`libJNICodec.so` 含编码器入口。静态存在只能确认 APK 打包了这些路径。当前证据不足以确定原厂 App 在 TS150C 上何时走 Java、原生、TLS 或 MCU 路径，以及实际认证回调、密钥来源、仪表功能位和切镜像指令。应用内部分 SDK 的身份日志含敏感标识，本次报告只记录字段结构。
 
@@ -73,6 +73,14 @@ CarWithin 当前在 iPhone 上启动本机 CarPlay，接收画面并通过 PXC/E
 - 拉帧模式记录 `10920` 就绪到首个 `114` 的时间。首个 CarPlay 源画面记录解码尺寸和耗时，首个发往仪表的 H.264 关键帧记录媒体就绪到发送、解码到发送、缩放编码和 TCP 写入的耗时。推帧模式按约定直接发送视频。
 - 继续发送视频时，如果 3 秒没有解出新源画面，天鹰档记录一次停更并请求新的 CarPlay 关键帧。成功解出新画面后记录恢复，并重新允许下一次停更触发。空闲拉帧通道保持原有等待行为。
 - 完整视频回归从天鹰输出正常的 H.264 输入入口喂入 `320×240` 测试画面，经过实际解码、缩放、重编码与 TCP 发送。模拟仪表解码收到的 `816×496` 首帧，并检查停更时只请求一次关键帧和恢复日志。
+
+## 进入镜像与推帧首帧迟到
+
+天鹰机车 4.2.8 的 `MainActivity.openMirrorControl` 进入 `EcManager.requestMirrorProjection`。取得镜像源并已连接 PXC 时，原厂提交 `0x20400`，内容为 `{"page":101,"status":1,"type":2048}`。如果此时媒体尚未投影，`PXCForCar.switchEc2Front` 提交空载荷 `0x201D0`。已知频道为 `5414`、`5417` 或 `5418` 时跳过切前台。频道身份尚未到达时，原厂允许切前台。此处的“已投影”以视频通道处理过首条数据为依据，零长度记录也计入。
+
+天鹰档用 iPhone 已通过鉴权的 CarPlay 屏幕流 SETUP 成功表示镜像源就绪。它与仪表 P2C 可以按任意顺序就绪。通知在同一 P2C 通道上依次发送并读取应答。重复 SETUP 会合并；屏幕流结束会撤销仍在等待的入镜请求，随后重新建立屏幕流可以再次通知仪表。P2C 日志会记录两条命令的发送、应答及跳过切前台的原因。
+
+普通推帧模式（`wantFps > 0`）已开流但首个关键帧尚未就绪时，手机按协商帧率发送四字节全零。首个零长度记录与首个 H.264 关键帧各记一次日志。连接健康时，首帧即使晚于 9 秒也可沿用原连接发送。实车验证可从“已回应媒体配置 17”查看推拉模式，再对照 P2C 应答、零长度帧和 H.264 首帧日志以及仪表实际画面。
 
 ## 验证与构建
 

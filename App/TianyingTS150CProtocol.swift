@@ -66,6 +66,8 @@ enum TianyingTS150CProtocol {
         static let enableEncryption: UInt32 = 0x000107c0
         static let appForeground: UInt32 = 0x00020020
         static let appBackground: UInt32 = 0x00020030
+        static let switchFront: UInt32 = 0x000201d0
+        static let pageStatus: UInt32 = 0x00020400
         static let idleProbe: UInt32 = 0
         static let heartbeat: UInt32 = 0x70000000
         static let probe: UInt32 = 0x70000010

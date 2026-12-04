@@ -393,7 +393,10 @@ final class NativeReceiver {
                         self.receive(connection, id: id, state: state, configuration: configuration, identity: identity)
                     case .failed, .cancelled:
                         if self.usesKoveVideoLifecycle { self.closeMediaSession(id: id, state: state) }
-                        else { state.media?.stop(); self.sessions.removeValue(forKey: id); self.connections.removeValue(forKey: id) }
+                        else {
+                            state.media?.stop(); self.sessions.removeValue(forKey: id); self.connections.removeValue(forKey: id)
+                            self.updateTianyingMirrorSource(configuration)
+                        }
                     default: break
                     }
                 }
@@ -619,6 +622,15 @@ final class NativeReceiver {
         state.media?.stop(); state.media = nil
         sessions.removeValue(forKey: id); connections.removeValue(forKey: id)
     }
+    private func updateTianyingMirrorSource(_ configuration: ReceiverConfiguration) {
+        guard configuration.motorcycleProfile?.transport == .tianyingTS150C else { return }
+        if sessions.values.contains(where: { $0.media?.hasConfiguredScreen == true }) {
+            tianyingTS150C.requestMirrorProjection()
+        } else {
+            tianyingTS150C.endMirrorProjection()
+        }
+    }
+
     private func respond(_ request: RTSPRequest, state: SessionState, configuration: ReceiverConfiguration,
                          identity: AccessoryIdentity) throws -> RTSPResponse {
         switch (request.method, request.target.components(separatedBy: "?")[0]) {
@@ -755,7 +767,9 @@ final class NativeReceiver {
                 state.media = media
             }
             do {
-                return RTSPResponse(body: try state.media!.setup(request.body), contentType: "application/x-apple-binary-plist")
+                let body = try state.media!.setup(request.body)
+                updateTianyingMirrorSource(configuration)
+                return RTSPResponse(body: body, contentType: "application/x-apple-binary-plist")
             } catch let refusal as CarPlayMediaSession.VerifiedMediaStreams.Refusal {
                 log(refusal == .reusedID ? "CarPlay screen: retired stream ID; a fresh video SETUP is required"
                                          : "CarPlay screen: stream ID history full; a new verified control session is required")
@@ -825,6 +839,7 @@ final class NativeReceiver {
                 state.media = nil
                 log("CarPlay TEARDOWN: all media stopped; control connection may remain open")
             }
+            updateTianyingMirrorSource(configuration)
             return RTSPResponse()
         default:
             log(CWL("尚未实现：{1} {2}；未占用会话", [String(describing: request.method), String(describing: request.target.prefix(80))]))

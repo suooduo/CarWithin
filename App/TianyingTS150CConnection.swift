@@ -36,6 +36,9 @@ final class TianyingTS150CConnection: @unchecked Sendable {
     private var peer: Wire.Peer?
     private var media: Wire.Media?
     private var started = false
+    private var projectionConnected = false
+    private var mirrorRequested = false
+    private var pendingMirrorEntry: (alreadyProjecting: Bool, channel: String?)?
     private var timeReplied = false
     private var pulls = 0
 
@@ -124,7 +127,11 @@ final class TianyingTS150CConnection: @unchecked Sendable {
         case Wire.Control.p2c:
             guard reserve(socket, in: \.reverse) else { return }
             try socket.write(Wire.controlReply(to: first))
-            condition.withLock { reverseReady = true; condition.broadcast() }
+            condition.withLock {
+                reverseReady = true
+                if mirrorRequested { pendingMirrorEntry = (projectionConnected, peer?.channel) }
+                condition.broadcast()
+            }
             log("P2C 通道已应答 0x00020001")
             try runReverseChannel(socket)
             return
@@ -188,23 +195,59 @@ final class TianyingTS150CConnection: @unchecked Sendable {
         }
     }
 
+    /// A confirmed CarPlay source supplies the image for the requested mirror. Preserve the
+    /// projection state at entry, even if an earlier P2C command is still waiting for its reply.
+    func requestMirrorProjection() {
+        condition.withLock {
+            guard !closed, !mirrorRequested else { return }
+            mirrorRequested = true
+            if reverseReady { pendingMirrorEntry = (projectionConnected, peer?.channel) }
+            condition.broadcast()
+        }
+    }
+
+    func endMirrorProjection() {
+        condition.withLock {
+            mirrorRequested = false
+            pendingMirrorEntry = nil
+        }
+    }
+
+    private enum ReverseAction {
+        case display(Wire.AppDisplay)
+        case enterMirror(alreadyProjecting: Bool, channel: String?)
+        case idle
+    }
+
     private func runReverseChannel(_ socket: TailingSocket) throws {
         var sentDisplay: Wire.AppDisplay?
         var idleCount = 0
         while true {
             let deadline = Date().addingTimeInterval(Wire.heartbeatInterval)
-            let display = try condition.withLock { () throws -> Wire.AppDisplay? in
-                while appDisplay == sentDisplay && !closed && Date() < deadline {
+            let action = try condition.withLock { () throws -> ReverseAction in
+                while true {
+                    try checkLocked()
+                    if appDisplay != sentDisplay { return .display(appDisplay) }
+                    if let entry = pendingMirrorEntry {
+                        pendingMirrorEntry = nil
+                        return .enterMirror(alreadyProjecting: entry.alreadyProjecting, channel: entry.channel)
+                    }
+                    if Date() >= deadline { return .idle }
                     _ = condition.wait(until: deadline)
                 }
-                try checkLocked()
-                return appDisplay == sentDisplay ? nil : appDisplay
             }
-            // Status commands and idle traffic share a single request/reply stream.
-            if let display {
-                try sendAppStatus(display, on: socket)
+            // All notifications and idle traffic share the same request/reply stream.
+            switch action {
+            case .display(let display):
+                let reply = try notify(display.command, packet: display.packet(), label: "投屏状态",
+                    detail: "，mode=2，手机 \(display.width)×\(display.height)", on: socket)
+                condition.withLock { appStatusReply = reply }
                 sentDisplay = display
                 continue
+            case .enterMirror(let alreadyProjecting, let channel):
+                try announceMirrorEntry(alreadyProjecting: alreadyProjecting, channel: channel, on: socket)
+                continue
+            case .idle: break
             }
             if idleCount == 0 {
                 try socket.write(TailingProtocol.control(Wire.Control.idleProbe))
@@ -221,23 +264,40 @@ final class TianyingTS150CConnection: @unchecked Sendable {
         }
     }
 
-    private func sendAppStatus(_ display: Wire.AppDisplay, on socket: TailingSocket) throws {
-        let command = String(format: "0x%05x", display.command)
-        try socket.write(display.packet())
-        log("P2C 已发送投屏状态 \(command)，mode=2，手机 \(display.width)×\(display.height)")
+    private func announceMirrorEntry(alreadyProjecting: Bool, channel: String?, on socket: TailingSocket) throws {
+        // EcManager.requestMirrorProjection enqueues the page notification in both success paths.
+        let payload = try TailingProtocol.json(["page": 101, "status": 1, "type": 2048])
+        let status = Wire.Control.pageStatus
+        try notify(status, packet: TailingProtocol.control(status, payload: payload), label: "镜像页面状态",
+                   detail: "，page=101，status=1，type=2048", on: socket)
+        if alreadyProjecting {
+            log("P2C 跳过切到镜像前台 0x201d0，进入镜像时视频已在传输")
+        } else if let channel, ["5414", "5417", "5418"].contains(channel) {
+            log("P2C 跳过切到镜像前台 0x201d0，仪表频道 \(channel)")
+        } else {
+            let command = Wire.Control.switchFront
+            try notify(command, packet: TailingProtocol.control(command), label: "切到镜像前台", on: socket)
+        }
+    }
+
+    @discardableResult
+    private func notify(_ code: UInt32, packet: Data, label: String, detail: String = "", on socket: TailingSocket) throws -> String {
+        let command = String(format: "0x%05x", code)
+        try socket.write(packet)
+        log("P2C 已发送\(label) \(command)\(detail)")
         let response: TailingProtocol.Control
         do { response = try readControl(socket) }
-        catch TailingError.timeout { throw TailingError.timeout("等待天鹰 P2C 投屏状态 \(command) 应答") }
+        catch TailingError.timeout { throw TailingError.timeout("等待天鹰 P2C \(label) \(command) 应答") }
         let reply = String(format: "0x%05x", response.command)
         let result: String
         switch response.command {
-        case display.command + 1: result = ""
+        case code + 1: result = ""
         case Wire.Control.unsupported: result = "（仪表不支持该命令）"
         case Wire.Control.responseError: result = "（仪表返回命令错误）"
-        default: throw TailingError.protocolFailure("P2C 投屏状态 \(command) 收到非预期应答 \(reply)")
+        default: throw TailingError.protocolFailure("P2C \(label) \(command) 收到非预期应答 \(reply)")
         }
-        condition.withLock { appStatusReply = reply }
-        log("P2C 投屏状态 \(command) 收到 \(reply)\(result)")
+        log("P2C \(label) \(command) 收到 \(reply)\(result)")
+        return reply
     }
 
     private func receiveIdleProbeReply(_ socket: TailingSocket) throws {
@@ -397,14 +457,16 @@ final class TianyingTS150CConnection: @unchecked Sendable {
     }
 
     func sendVideo(_ frame: Data?) throws {
-        let socket = try condition.withLock {
+        let (socket, firstRecord) = try condition.withLock {
             try checkLocked()
             guard let video, started else { throw TailingError.closed }
-            return video
+            return (video, !projectionConnected)
         }
         let packet = try frame.map { try TailingProtocol.h264($0, includePrefix: false) }
             ?? Data(repeating: 0, count: 4)
         try socket.write(packet)
+        // The APK marks projection connected after the first handled video record, including an empty one.
+        if firstRecord { condition.withLock { projectionConnected = true } }
     }
 
     func checkHealth() throws { try condition.withLock { try checkLocked() } }

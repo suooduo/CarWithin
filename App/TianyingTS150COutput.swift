@@ -44,6 +44,9 @@ final class TianyingTS150COutput {
         session?.setAppForeground(isForeground)
     }
 
+    func requestMirrorProjection() { session?.setMirrorSourceAvailable(true) }
+    func endMirrorProjection() { session?.setMirrorSourceAvailable(false) }
+
     func stop() {
         session?.stop()
         session = nil
@@ -66,6 +69,7 @@ final class TianyingTS150COutput {
         private var stopped = false
         private var acceptingFrames = true
         private var connection: TianyingTS150CConnection?
+        private var mirrorSourceAvailable = false
         private var appDisplay: Wire.AppDisplay
         private var queued = 0
         private var droppedPictures = false
@@ -171,6 +175,7 @@ final class TianyingTS150COutput {
                         try self.queue.sync { try self.prepareEncoder(media: media) }
                     }, log: { [weak self] in self?.log($0) })
                 connection = next
+                if mirrorSourceAvailable { next.requestMirrorProjection() }
                 return next
             }
             guard let attempt else { return }
@@ -190,8 +195,9 @@ final class TianyingTS150COutput {
             let interval = 1.0 / Double(media.encodingFPS)
             let mediaReadyAt = ProcessInfo.processInfo.systemUptime
             var nextFrame = mediaReadyAt
-            let firstFrameDeadline = mediaReadyAt + Wire.receiveTimeout
+            let firstPullFrameDeadline = mediaReadyAt + Wire.receiveTimeout
             var first = true
+            var sentEmptyPushFrame = false
             while active {
                 try attempt.checkHealth()
                 if media.pullsFrames { try attempt.waitForPull(timeout: first ? Wire.receiveTimeout : nil) }
@@ -218,11 +224,15 @@ final class TianyingTS150COutput {
                         log("TCP\(videoPort) 已发送首个 H.264 关键帧，\(frame.data.count) 字节，媒体就绪后 \(elapsed) ms，距该画面解码 \(sourceAge) ms，缩放与编码 \(encoding) ms，TCP 写入 \(writing) ms")
                         report("正在发送到天鹰仪表 · \(media.width)×\(media.height) · H.264")
                     }
-                } else {
-                    if first, ProcessInfo.processInfo.systemUptime >= firstFrameDeadline {
+                } else if media.pullsFrames || first {
+                    if media.pullsFrames, first, ProcessInfo.processInfo.systemUptime >= firstPullFrameDeadline {
                         throw TailingError.timeout("等待 CarPlay H.264 关键帧")
                     }
-                    if media.pullsFrames { try attempt.sendVideo(nil) }
+                    try attempt.sendVideo(nil)
+                    if !media.pullsFrames, !sentEmptyPushFrame {
+                        sentEmptyPushFrame = true
+                        log("TCP\(videoPort) 推帧等待 CarPlay 画面，已发送首个零长度帧")
+                    }
                 }
             }
         }
@@ -336,6 +346,15 @@ final class TianyingTS150COutput {
 
         private func log(_ message: String) {
             if active { onLog("天鹰 TS150C \(message)") }
+        }
+
+        func setMirrorSourceAvailable(_ available: Bool) {
+            lock.withLock {
+                guard !stopped, mirrorSourceAvailable != available else { return }
+                mirrorSourceAvailable = available
+                if available { connection?.requestMirrorProjection() }
+                else { connection?.endMirrorProjection() }
+            }
         }
 
         func setAppForeground(_ isForeground: Bool) {
