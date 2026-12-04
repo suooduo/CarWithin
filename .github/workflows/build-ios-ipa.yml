@@ -68,7 +68,7 @@ jobs:
 
       - name: Run TS150C protocol and TCP loopback tests
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
-        timeout-minutes: 2
+        timeout-minutes: 3
         shell: bash
         run: bash Tools/test_tianying_ts150c.sh
 

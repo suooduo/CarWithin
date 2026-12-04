@@ -60,7 +60,7 @@ final class TianyingTS150COutput {
         private let canvas = InstrumentVideoCanvas()
 
         init(localAddress: String, targetAddress: String, phone: TianyingTS150CProtocol.Phone,
-             appDisplay: Wire.AppDisplay,
+             appDisplay: TianyingTS150CProtocol.AppDisplay,
              onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
              requestKeyframe: @escaping () -> Void) {
             self.localAddress = localAddress
