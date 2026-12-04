@@ -65,6 +65,7 @@ CarWithin 当前在 iPhone 上启动本机 CarPlay，接收画面并通过 PXC/E
 
 ## 验证与构建
 
+- 第四轮提交 `b5a4798` 已通过 Xcode 26.6 的 iPhone Release 构建、天鹰协议单测、TCP 模拟仪表和原有 PXC 回归。模拟仪表收到投屏状态后完成媒体配置、开流和 H.264 首帧推送、拉取。新未签名 IPA 的 SHA-256 为 `384b0ea1df645c5c39fae7d6154fdbcce75862012808e4f10115d03353f12d54`，ZIP 完整性、arm64 App 和小组件均已核对。[第四轮构建与测试](https://github.com/suooduo/CarWithin/actions/runs/47273317136)
 - 第三轮提交 `8d7f85c` 已用 Xcode 26.6 编译生成未签名 IPA。天鹰协议单测、真实 VideoToolbox／TCP 模拟仪表测试和原有 PXC 回归均通过。ZIP 完整性、arm64 和小组件校验通过，SHA-256 为 `83a3e4ea4d6c4a73ad4c72e5c82c251f8b354a409d11b9109301a9ac3a53d53e`。[第三轮构建与测试](https://github.com/suooduo/CarWithin/actions/runs/47266613210)
 - 第二轮提交 `2d24a9f` 已在 Xcode 26.6 编译并生成新的未签名 IPA。SHA-256 为 `54ec4abb77aa97b37d91f235b07d88593acbc365c45e7be1b3b151cee759f954`，ZIP 完整性、arm64 App 和小组件均已核对。协议单测、真实 VideoToolbox／TCP 模拟仪表测试及 `Tools/test_tailing.sh` 的既有 PXC 回归均通过，包括春风媒体协商用例。[第二轮构建与测试](https://github.com/suooduo/CarWithin/actions/runs/47260994063)
 - Swift 6.2.4 已执行协议单测，覆盖时间应答、探测、控制帧、媒体参数与视频打包，以及重连退避和重置。
@@ -75,7 +76,7 @@ CarWithin 当前在 iPhone 上启动本机 CarPlay，接收画面并通过 PXC/E
 
 ## 选择与首次实测
 
-1. 从第三轮构建下载 IPA 并用自己的签名方式安装到 iPhone，或在 macOS 用 Xcode 从源码构建和签名。确认本机 CarPlay 能使用有效配件身份启动。[源码构建和身份导入说明](../SOURCE-BUILD.md)
+1. 从第四轮构建下载 IPA 并用自己的签名方式安装到 iPhone，或在 macOS 用 Xcode 从源码构建和签名。确认本机 CarPlay 能使用有效配件身份启动。[源码构建和身份导入说明](../SOURCE-BUILD.md)
 2. 停车后打开仪表 **手机互联**，用 iPhone 加入仪表 Wi-Fi。退出原厂天鹰机车 App，允许 CarWithin 使用本地网络。
 3. 在 CarWithin 选 **设置 → 当前输出 → 天鹰 → 天鹰 TS150C（实验）**。在 **输出设置** 查看仪表 IP。可留空走发现，已知地址时直接填写。此前那台仪表是 `192.168.4.1`。
 4. 启动本机 CarPlay，保持前台。记录 `0x70000011`、C2P/P2C、身份应答、`0x00010451`、P2C 状态 `0x20020` 及仪表应答、媒体配置、开流和首帧发送。以仪表实际出画并持续刷新作为通过标准。首次成功后，可在投屏能在后台保持时切前后台，再断开及重新加入仪表 Wi-Fi 验证恢复。
