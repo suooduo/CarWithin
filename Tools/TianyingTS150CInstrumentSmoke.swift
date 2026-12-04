@@ -15,6 +15,7 @@ enum TianyingTS150CInstrumentSmoke {
         reserved.forEach { $0.close() }
         let identity = try TailingIdentity(key: TianyingTS150CIdentity.generateKey(), phoneID: UUID().uuidString)
         for scenario in [Scenario.timeout, .badSignature, .pull, .push] {
+            FileHandle.standardError.write(Data("Tianying TS150C TCP scenario: \(scenario)\n".utf8))
             try simulate(scenario, probe: probe, ports: ports, identity: identity)
         }
         print("Tianying TS150C: timeout, invalid identity, pull, heartbeat, disconnection and push reconnect passed")
@@ -49,7 +50,18 @@ enum TianyingTS150CInstrumentSmoke {
             completion.finish(Result { try phoneSession.start(timeout: scenario == .timeout ? 0.15 : 4) })
         }
 
-        let announcement = try probe.accept(remoteIP: loopback)
+        let cancelAccept = DispatchWorkItem { probe.close() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 4, execute: cancelAccept)
+        let announcement: TailingSocket
+        do {
+            announcement = try probe.accept(remoteIP: loopback)
+            cancelAccept.cancel()
+        } catch {
+            cancelAccept.cancel()
+            _ = try completion.wait()
+            throw error
+        }
+        defer { announcement.close() }
         let query = try readControl(announcement)
         precondition(query.command == 0x70000010)
         let discovery = try TailingProtocol.object(query.payload)

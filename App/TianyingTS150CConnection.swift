@@ -313,15 +313,14 @@ final class TianyingTS150CConnection: @unchecked Sendable {
     }
 
     func close(_ error: Error? = nil) {
-        let active = condition.withLock { () -> [TailingSocket] in
-            guard !closed else { return [] }
+        condition.withLock {
+            guard !closed else { return }
             closed = true
             failure = error
-            let active = sockets
+            // Complete shutdown before another attempt can bind the same ports.
+            sockets.forEach { $0.close() }
             sockets.removeAll()
             condition.broadcast()
-            return active
         }
-        active.forEach { $0.close() }
     }
 }
