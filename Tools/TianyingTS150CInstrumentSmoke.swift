@@ -15,14 +15,14 @@ enum TianyingTS150CInstrumentSmoke {
             media: reserved[1].localPort, video: reserved[2].localPort, probe: probe.localPort)
         reserved.forEach { $0.close() }
         let identity = try TailingIdentity(key: TianyingTS150CIdentity.generateKey(), phoneID: UUID().uuidString)
-        for scenario in [Scenario.timeout, .badSignature, .encoderFailure, .pull, .push] {
+        for scenario in [Scenario.probeRejected, .timeout, .badSignature, .encoderFailure, .pull, .push] {
             FileHandle.standardError.write(Data("Tianying TS150C TCP scenario: \(scenario)\n".utf8))
             try simulate(scenario, probe: probe, ports: ports, identity: identity)
         }
-        print("Tianying TS150C: split media connections, clock, authentication, encoder failure, AVC push/pull and reconnect passed")
+        print("Tianying TS150C: probe refusal, idle channels, clock, authentication, AVC push/pull and reconnect passed")
     }
 
-    private enum Scenario { case timeout, badSignature, encoderFailure, pull, push }
+    private enum Scenario { case probeRejected, timeout, badSignature, encoderFailure, pull, push }
 
     private final class VideoFixture: @unchecked Sendable {
         private let lock = NSLock()
@@ -106,8 +106,16 @@ enum TianyingTS150CInstrumentSmoke {
         precondition(query.command == 0x70000010)
         let discovery = try TailingProtocol.object(query.payload)
         precondition(discovery["packageName"] as? String == phone.package)
-        try announcement.write(TailingProtocol.control(0x70000011, payload: Data(#"{"status":true}"#.utf8)))
+        let probeReply = try TailingProtocol.json(["status": scenario != .probeRejected])
+        try announcement.write(TailingProtocol.control(0x70000011, payload: probeReply))
         announcement.close()
+        if scenario == .probeRejected {
+            do { _ = try completion.wait(); preconditionFailure("expected probe refusal") }
+            catch let error as TianyingTS150CConnection.ProbeFailure {
+                guard let cause = error.cause as? TailingError, case .protocolFailure = cause else { throw error }
+            }
+            return
+        }
         if scenario == .timeout {
             do { _ = try completion.wait(); preconditionFailure("expected negotiation timeout") }
             catch TailingError.timeout(let detail) { precondition(detail.contains("媒体配置=false")) }
@@ -180,7 +188,9 @@ enum TianyingTS150CInstrumentSmoke {
         precondition(extended.command == 97 && extended.payload == Data(#"{"supportFunction":0,"viewAreaConfig":{"state":0}}"#.utf8))
         let nextIdle = try readControl(reverse)
         precondition(nextIdle.command == 0)
-        try reverse.write(TailingProtocol.control(0x80000010))
+        let idleReply = try TailingProtocol.control(0x80000010)
+        try reverse.write(idleReply.prefix(1))
+        try reverse.write(Data(idleReply.dropFirst()))
 
         try medium.write(TailingProtocol.auxiliary(112, token: 2015))
         let started = try readAuxiliary(medium)
@@ -210,12 +220,42 @@ enum TianyingTS150CInstrumentSmoke {
         let requiredNALTypes: [UInt8] = [5, 7, 8]
         precondition(requiredNALTypes.allSatisfy { H264AnnexB.containsNAL(type: $0, in: payload) })
 
+        let extraControl = try peer(port: ports.control)
+        defer { extraControl.close() }
+        try extraControl.write(TailingProtocol.control(0x0001ff00))
+        do { _ = try extraControl.readExactly(1, timeout: 1); preconditionFailure("invalid new channel was not closed") }
+        catch TailingError.closed { }
+        try phoneSession.checkHealth()
+
         try control.write(TailingProtocol.control(0x70000000))
         let c2pHeartbeat = try readControl(control)
         precondition(c2pHeartbeat.command == 0x70000001)
         let p2cHeartbeat = try readControl(reverse)
         precondition(p2cHeartbeat.command == 0x70000000)
         try reverse.write(TailingProtocol.control(0x70000001))
+
+        if scenario == .pull {
+            // Keep P2C healthy while C2P, media control and video remain silent past 9 seconds.
+            let deadline = ProcessInfo.processInfo.systemUptime + TianyingTS150CProtocol.receiveTimeout + 0.5
+            while ProcessInfo.processInfo.systemUptime < deadline {
+                let request = try readControl(reverse)
+                precondition(request.command == 0 || request.command == 0x70000000)
+                let reply: UInt32 = request.command == 0 ? 0x80000010 : 0x70000001
+                try reverse.write(TailingProtocol.control(reply))
+            }
+            try control.write(TailingProtocol.control(0x00010450))
+            let resumedClock = try readControl(control)
+            precondition(resumedClock.command == 0x00010451)
+            try medium.write(TailingProtocol.auxiliary(64))
+            let resumedMedia = try readAuxiliary(medium)
+            precondition(resumedMedia.command == 65)
+            try video.write(TailingProtocol.auxiliary(114))
+            try phoneSession.waitForPull(timeout: 1)
+            try phoneSession.sendVideo(frame)
+            let resumedLength = try video.readExactly(4, timeout: 1)
+            let resumedPayload = try video.readExactly(Int(resumedLength.uint32LE(0)), timeout: 1)
+            precondition(resumedPayload == frame)
+        }
         video.close()
         do {
             let until = ProcessInfo.processInfo.systemUptime + 1

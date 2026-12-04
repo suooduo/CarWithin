@@ -10,11 +10,11 @@ CarWithin 公开 `xmz28/CarWithin` 的 `65c7096` 是本次开发基线。该仓�
 | --- | --- | --- |
 | 发现与探测 | `classes2.dex` → `EcSdkManager.startPxcListener`、`MDNSClient`、`ParallelConnect.tryConnectDevice`。SDK 浏览 `_EasyConn._tcp.local.`，也会用二维码或缓存地址连接 `10930`。`0x70000010` 带 `phoneType` 和调用方包名，`0x70000011` 的 `status` 为真后关掉探测连接。 | 复用 EasyConn 的服务发现、`.1` 地址推导、PXC 帧格式和底层套接字。手填地址优先，留空先尝试 mDNS，之后试本机网段 `.1:10930`。探测沿用 SDK 的 Android 类型，填 CarWithin 自己的包名。需观察仪表是否校验包名。Android 的 Wi-Fi Direct、蓝牙配网和并行发现仍需实车确认。 |
 | TCP、通道与状态 | `PXCService.startListener`、`ServerCtrlThread.handleConnect`、`MediaProjectService.startListener`。手机监听 `10922` 控制、`10921` 媒体控制、`10920` 视频。`0x10000` 建立 C2P，`0x20000` 建立 P2C。选通道沿用请求头，命令加一。一般命令用新头回应，偏移 12 的 4 字节归零。 | 实验档按首帧区分通道，接受来自目标地址的多个 C2P 连接。P2C 建立、C2P 身份往返、媒体验证和开流、视频回连齐备后才开始视频。原先 `PxcConnection` 的春风状态机维持原样。 |
-| 身份和授权 | `classes2.dex` → `ECP_C2P_CLIENT_INFO.reply`、`ReceiveCmdProcessor`。`0x10010` → `0x10011`，使用 PXC 1.0.2、当前 App/设备信息、公钥、`encryptedHUID`、能力和令牌。`classes3.dex` → `RSAUtil` 生成并持久化 1024 位密钥，以 RSA PKCS#1 type 1 处理 HUID，线上公钥为 X.509 SPKI。`ECP_C2P_CHECK_SN` 将激活交给回调。 | 独立的天鹰 Keychain 身份，使用 CarWithin 自己的设备和应用字段。媒体签名必须能用本机公钥验证当前 HUID。未验证的能力位报 0。收到 SN 激活、TLS 升级或非零媒体令牌会结束尝试并记录原因。 |
+| 身份和授权 | `classes2.dex` → `ECP_C2P_CLIENT_INFO.reply`、`ReceiveCmdProcessor`。`0x10010` → `0x10011`，使用 PXC 1.0.2、当前 App/设备信息、公钥、`encryptedHUID`、能力和令牌。`classes3.dex` → `RSAUtil` 生成并持久化 1024 位密钥，以 RSA PKCS#1 type 1 处理 HUID，线上公钥为 X.509 SPKI。`ECP_C2P_CHECK_SN` 将激活交给回调。 | 独立的天鹰 Keychain 身份，使用 CarWithin 自己的设备和应用字段。媒体签名必须能用本机公钥验证当前 HUID。未验证的能力位报 0。收到 SN 激活或 TLS 升级会结束尝试并记录原因。明文媒体应答的令牌为 0。 |
 | 时间 | `ECP_C2P_QUERY_TIME.process`。`0x00010450` → `0x00010451`，JSON 含 UTC 毫秒 `time`、加当前时区偏移的毫秒 `currentTime`、时区 ID `currentTimeZone`。身份声明 `supportSyncCorrectTime` 后补 `dateTime`。频道 `21312`、`21313` 用 `dd:MM:yyyy HH:mm:ss:SSS`，其余用 `dd.MM.yyyy HH:mm:ss:SSS`。 | 春风标准分支在此前日志把该命令记为未命名。天鹰按实际收到的频道和能力独立应答，应用的时区和当日夏令时偏移参与计算。 |
 | 媒体协商 | `classes3.dex` → `Protocol.ReqBase`、`ReqConfigCapture`、`RlyConfigCapture`、`MediaProjectServerCtrlExecuteThread.processRequest`。8 字节媒体头。`48→49` 版本为 LE `5002,1`，`64→65` 空心跳，`16→17` 采集配置，`96→97` 扩展，`112→113` 开流。采集配置的宽高、帧率、编码、码率偏移为 `0/2/4/8/20`。扩展头为 32 字节，之后可能是 Base64 签名。SDK 普通路径按 16 像素对齐，响应体 8 字节，有非零扩展标志时为 9 字节。媒体应答令牌为 0。 | 使用仪表请求的单屏 H.264（编码字段 `2`）和尺寸、帧率、码率。普通扩展采用 APK 的应答结构，包括视区状态应答。电影模式、实际视区布局、特殊屏形、多显示器或替代编码留待抓包。App 内部预览仍使用现有摩托车通用画布 `1280×720@30`。这是 CarPlay 输入，仪表尺寸完全由媒体请求决定。 |
 | 视频 | `MediaProjectServerDataExecuteThread.receiveFirstCmd`、`runAsNormalMode` 和帧写入方法。普通模式 `wantFps=0` 时每条 `114` 拉一帧，有数据时写 LE32 长度加 H.264，缺帧时写 4 字节零。非零时普通模式按帧率推送。电影和调试路径有额外 8 字节时间戳等变体。 | 天鹰实现两条普通视频路径，首帧要求关键帧。`wantFps=0` 时本机 H.264 默认 25 FPS，码率为 0 时本机用 3 Mbit/s。属于 CarWithin 编码默认值，具体仪表持续收帧、SPS/PPS 及裁切仍待实测。春风继续使用现有逐帧逻辑。 |
-| 心跳、超时和重连 | `PXCBasePair.getHeartBeatFrequency`、`ECP_RECEIVE_HEART_BEAT`、`ReverseServerCtrlExecuteConnection.run`。C2P 收到 `0x70000000` 回 `0x70000001`，P2C 默认空闲 2 秒后发送。反向空闲循环还周期性探测不支持指令的应答。SDK 超时随传输和分支变化。 | 天鹰响应 C2P 和媒体心跳，在 P2C 每 2 秒发心跳。握手总等待 20 秒，控制或媒体读取最多 9 秒。断线会关闭本次所有监听和数据连接，以 1.5、3、5 秒间隔重试，首帧后重置重试计数。重试用新会话和同一个本机身份。 |
+| 心跳、超时和重连 | `PXCBasePair.getHeartBeatFrequency`、`ECP_RECEIVE_HEART_BEAT`、`ReverseServerCtrlExecuteConnection.run`。C2P 收到 `0x70000000` 回 `0x70000001`，P2C 默认空闲 2 秒后发送。反向空闲循环还周期性探测不支持指令的应答。SDK 超时随传输和分支变化。 | 天鹰响应 C2P 和媒体心跳，在 P2C 每 2 秒发心跳。握手总等待 20 秒，初始读包、半包、首帧等待及 P2C 应答保留 9 秒限制。断线会关闭本次所有监听和数据连接，以 1.5、3、5 秒间隔重试，首帧后重置重试计数。重试用新会话和同一个本机身份。 |
 
 原厂 Flutter 的 `startPXC` 在 `classes6.dex` 进入 `com.btcl.tianying.MainActivity`，调用 `EcManager.startPXC` 和 `DisplayService.startListen`，确认 Java SDK 路径有实际应用入口。APK 还包含 `libEPSDK.so`、`libJNICodec.so`、`libhud_protocol.so` 等原生库。已检查 arm64 库的 JNI 和符号，确认 `libEPSDK.so` 含独立 EasyConn 配置与连接实现，`libJNICodec.so` 含编码器入口。静态存在只能确认 APK 打包了这些路径。当前证据不足以确定原厂 App 在 TS150C 上何时走 Java、原生、TLS 或 MCU 路径，以及实际认证回调、密钥来源、仪表功能位和切镜像指令。应用内部分 SDK 的身份日志含敏感标识，本次报告只记录字段结构。
 
@@ -37,6 +37,20 @@ CarWithin 当前在 iPhone 上启动本机 CarPlay，接收画面并通过 PXC/E
 | 扩展和视频 | `96 → 97` 普通分支回显扩展标志，有 `viewAreaConfig` 时按 APK 返回 `state=0`。电影模式会切换数据与时间戳格式，运行时单独报出。普通 `114` 首包可以带主显示编号和帧计数，后续附加数据可忽略。天鹰档在编码器初始化成功后才发送 `113`，失败回 `0x7f01`。 |
 
 `EcSdkManager.triggerMirror` 的 `0x20590` 需要仪表设置 `0x40000000` 能力位。现有 TS150C 日志只报告 `128`，未证实需要该指令。当前仍缺原厂在这块仪表上的成功协商与出画包，无法确认实车所选的尺寸、编码、认证与扩展分支，也无法仅靠模拟仪表确认出画。修订后的测试用例覆盖分开的媒体查询／配置连接、非零输入头部令牌、控制协商应答、媒体扩展、认证拒绝和编码器初始化失败，并用 VideoToolbox 真实产生含 SPS、PPS 和 IDR 的 H.264 首帧验证 TCP 推送与拉取。
+
+## 第三轮复核
+
+- `NetServerSocket` 创建 `NetSocket` 时只保存 `SoTimeout` 配置对象。`ServerCtrlExecuteThread` 的明文 C2P 没设置默认 9 秒读超时，`MediaProjectServerCtrlExecuteThread` 和数据线程只在缺少 PXC 身份等分支设置回退超时。天鹰档允许已建立的 C2P、已配置的媒体控制和投屏拉帧通道在包之间空闲。握手、首帧等待、已开始读取的半包和 P2C 心跳仍保持超时。P2C 的可选探测只在完全没收到应答时继续心跳，半包超时后重新建连。
+- `PXCService.ServerCtrlThread.handleConnect` 拒绝无法识别的首个控制命令时只关闭那条新连接。天鹰档已按此处理，保留正运行的投屏。自动发现收到同网段的 mDNS 地址后，如果该地址未完成探测，天鹰回退到推导的仪表网关 `10930`。探测明确返回失败时允许按原有退避重试。手填 IP 直接使用。
+- 新增了探测拒绝、无效额外控制连接、P2C 存活时其他通道空闲超过 9 秒后恢复，以及分段读 P2C 探测响应的回归用例。
+
+仍需对齐的行为按对「加载中」的影响排列。
+
+| 项目 | 原厂证据与当前进度 |
+| --- | --- |
+| P2C 应用状态 | `DisplayService` 在连接回调里调用 `sendCurrentStateToCar()`，一般会发 `0x20020` 或 `0x20030`，携带前后台、手机尺寸、旋转和 `mode`（完整镜像、分屏或叠加）。天鹰档当前的 P2C 出站是探测与心跳。需要原厂成功会话确认这台仪表是否等待状态、使用哪个模式，以及发送相对 `0x10450` 和媒体配置的顺序。它与另一个需能力位的 `0x20590` 切镜像指令是两种消息。 |
+| 会话内换通道 | APK 的 `startNewReverseControlThread`、`addControlThread` 和 `quitDataThread` 可按同设备或显示编号替换 TCP 通道。天鹰档在现有主通道掉线时会整套重连，暂未支持同会话同时换媒体连接、分辨率或视频连接。成功会话的断线恢复及界面切换可以确认实际是否需要。 |
+| 鉴权与媒体分支 | 普通单屏 H.264 路径有模拟仪表覆盖。原厂 App 和固件对包名、设备身份、SN 验证、TLS、MCU、JPEG／MP4、电影模式、视区布局、触控和音频的实际使用仍需实车证据。`96` 的普通应答和实际按视区裁切是不同阶段。 |
 
 ## 验证与构建
 

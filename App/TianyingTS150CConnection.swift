@@ -10,6 +10,11 @@ final class TianyingTS150CConnection: @unchecked Sendable {
         var probe: UInt16 = 10930
     }
 
+    struct ProbeFailure: LocalizedError {
+        let cause: Error
+        var errorDescription: String? { cause.localizedDescription }
+    }
+
     private let localIP: String
     private let targetIP: String
     private let phone: Wire.Phone
@@ -54,7 +59,8 @@ final class TianyingTS150CConnection: @unchecked Sendable {
             DispatchQueue.global(qos: .userInitiated).async { [self] in accept(socket, port: port) }
         }
         log("监听 TCP \(ports.control)/\(ports.media)/\(ports.video)，探测 \(targetIP):\(ports.probe)")
-        try probe()
+        do { try probe() }
+        catch { throw ProbeFailure(cause: error) }
         return try condition.withLock {
             let deadline = Date().addingTimeInterval(timeout)
             while true {
@@ -74,7 +80,7 @@ final class TianyingTS150CConnection: @unchecked Sendable {
         let request = try TailingProtocol.json(["phoneType": "Android", "packageName": phone.package])
         try socket.write(TailingProtocol.control(Wire.Control.probe, payload: request))
         let reply = try TailingProtocol.readControl { try socket.readExactly($0, timeout: 3) }
-        guard try Wire.probeAccepted(reply) else { throw Wire.Unsupported.mode("仪表拒绝投屏探测") }
+        guard try Wire.probeAccepted(reply) else { throw TailingError.protocolFailure("仪表拒绝投屏探测") }
         log("仪表确认探测 0x70000011，等待回连")
     }
 
@@ -119,10 +125,11 @@ final class TianyingTS150CConnection: @unchecked Sendable {
             try sendHeartbeats(socket)
             return
         default:
-            throw Wire.Unsupported.mode(String(format: "未识别的首个控制命令 0x%08x", first.command))
+            log(String(format: "丢弃首个控制命令为 0x%08x 的 TCP 连接", first.command))
+            return
         }
         while true {
-            let request = try readControl(socket)
+            let request = try readControl(socket, allowIdle: true)
             switch request.command {
             case Wire.Control.clientInfo:
                 let incoming = try Wire.Peer(request.payload)
@@ -179,8 +186,7 @@ final class TianyingTS150CConnection: @unchecked Sendable {
             }
             if idleCount == 0 {
                 try socket.write(TailingProtocol.control(Wire.Control.idleProbe))
-                do { _ = try readControl(socket) }
-                catch TailingError.timeout { log("P2C 可选探测未应答，继续心跳") }
+                try receiveIdleProbeReply(socket)
             } else {
                 try socket.write(TailingProtocol.control(Wire.Control.heartbeat))
                 var response = try readControl(socket)
@@ -193,8 +199,27 @@ final class TianyingTS150CConnection: @unchecked Sendable {
         }
     }
 
-    private func readControl(_ socket: TailingSocket) throws -> TailingProtocol.Control {
-        try TailingProtocol.readControl { try socket.readExactly($0, timeout: Wire.receiveTimeout) }
+    private func receiveIdleProbeReply(_ socket: TailingSocket) throws {
+        var first: Data?
+        do { first = try socket.readExactly(1, timeout: Wire.receiveTimeout) }
+        catch TailingError.timeout {
+            log("P2C 可选探测未应答，继续心跳")
+            return
+        }
+        // Once a reply starts, a timeout leaves the TCP byte stream out of sync.
+        _ = try TailingProtocol.readControl { count in
+            guard let prefix = first else { return try socket.readExactly(count, timeout: Wire.receiveTimeout) }
+            first = nil
+            return prefix + (try socket.readExactly(count - prefix.count, timeout: Wire.receiveTimeout))
+        }
+    }
+
+    private func readControl(_ socket: TailingSocket, allowIdle: Bool = false) throws -> TailingProtocol.Control {
+        var waitForHeader = allowIdle
+        return try TailingProtocol.readControl { count in
+            defer { waitForHeader = false }
+            return try socket.readExactly(count, timeout: Wire.receiveTimeout, waitForFirstByte: waitForHeader)
+        }
     }
 
     private func serveMedia(_ socket: TailingSocket) throws {
@@ -228,7 +253,7 @@ final class TianyingTS150CConnection: @unchecked Sendable {
                     condition.broadcast()
                 }
                 log("已验证媒体身份并回应配置 \(configuration.width)×\(configuration.height)，仪表帧率字段 \(configuration.requestedFPS)")
-                request = try readAuxiliary(socket)
+                request = try readAuxiliary(socket, allowIdle: true)
                 continue
             case Wire.Auxiliary.version:
                 var version = Data()
@@ -251,16 +276,16 @@ final class TianyingTS150CConnection: @unchecked Sendable {
                 try socket.write(TailingProtocol.auxiliary(Wire.Auxiliary.start + 1))
                 condition.withLock { started = true; condition.broadcast() }
                 log("媒体开流已应答 113")
-                request = try readAuxiliary(socket)
+                request = try readAuxiliary(socket, allowIdle: true)
                 continue
             default:
                 try socket.write(TailingProtocol.auxiliary(Wire.Auxiliary.unsupported))
                 log("待核实媒体控制命令 \(request.command)")
-                request = try readAuxiliary(socket)
+                request = try readAuxiliary(socket, allowIdle: condition.withLock { mediaSocket === socket })
                 continue
             }
             try socket.write(TailingProtocol.auxiliary(request.command + 1, payload: body))
-            request = try readAuxiliary(socket)
+            request = try readAuxiliary(socket, allowIdle: condition.withLock { mediaSocket === socket })
         }
     }
 
@@ -279,7 +304,7 @@ final class TianyingTS150CConnection: @unchecked Sendable {
         }
         var firstPull = true
         while true {
-            let request = try readAuxiliary(socket)
+            let request = try readAuxiliary(socket, allowIdle: true)
             try Wire.validatePull(request, first: firstPull)
             firstPull = false
             try condition.withLock {
@@ -291,15 +316,23 @@ final class TianyingTS150CConnection: @unchecked Sendable {
         }
     }
 
-    private func readAuxiliary(_ socket: TailingSocket) throws -> TailingProtocol.Auxiliary {
-        try TailingProtocol.readAuxiliary { try socket.readExactly($0, timeout: Wire.receiveTimeout) }
+    private func readAuxiliary(_ socket: TailingSocket, allowIdle: Bool = false) throws -> TailingProtocol.Auxiliary {
+        var waitForHeader = allowIdle
+        return try TailingProtocol.readAuxiliary { count in
+            defer { waitForHeader = false }
+            return try socket.readExactly(count, timeout: Wire.receiveTimeout, waitForFirstByte: waitForHeader)
+        }
     }
 
-    func waitForPull(timeout: TimeInterval = TianyingTS150CProtocol.receiveTimeout) throws {
+    func waitForPull(timeout: TimeInterval? = TianyingTS150CProtocol.receiveTimeout) throws {
         try condition.withLock {
-            let deadline = Date().addingTimeInterval(timeout)
+            let deadline = timeout.map { Date().addingTimeInterval($0) }
             while pulls == 0 && !closed {
-                guard condition.wait(until: deadline) else { throw TailingError.timeout("等待仪表拉帧") }
+                if let deadline {
+                    guard condition.wait(until: deadline) else { throw TailingError.timeout("等待仪表拉帧") }
+                } else {
+                    condition.wait()
+                }
             }
             try checkLocked()
             pulls -= 1

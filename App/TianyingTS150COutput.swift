@@ -109,15 +109,30 @@ final class TianyingTS150COutput {
                   PxcConnection.gateway(for: local) == PxcConnection.gateway(for: localAddress) else {
                 throw TailingError.timeout("等待天鹰仪表 Wi-Fi")
             }
-            var ports = TianyingTS150CConnection.Ports()
-            var target = targetAddress
-            if target.isEmpty, let endpoint = EasyConnDiscovery.find(expected: nil) {
-                ports.probe = endpoint.port
-                target = endpoint.address
-                log("EasyConn mDNS 找到 \(target):\(ports.probe)")
+            let defaultPorts = TianyingTS150CConnection.Ports()
+            let target = targetAddress.isEmpty ? (PxcConnection.gateway(for: local) ?? "") : targetAddress
+            if targetAddress.isEmpty, let endpoint = EasyConnDiscovery.find(expected: nil), endpoint.address != local,
+               PxcConnection.gateway(for: endpoint.address) == PxcConnection.gateway(for: local) {
+                var discoveredPorts = defaultPorts
+                discoveredPorts.probe = endpoint.port
+                log("EasyConn mDNS 找到 \(endpoint.address):\(endpoint.port)")
+                do {
+                    try connectAndStream(local: local, target: endpoint.address, ports: discoveredPorts,
+                                         identity: identity, onFirstFrame: onFirstFrame)
+                    return
+                } catch let error as TianyingTS150CConnection.ProbeFailure {
+                    guard active else { return }
+                    guard endpoint.address != target || endpoint.port != defaultPorts.probe else { throw error }
+                    log("mDNS 地址探测失败，改用 \(target):\(defaultPorts.probe) · \(error.localizedDescription)")
+                }
             }
-            if target.isEmpty { target = PxcConnection.gateway(for: local) ?? "" }
             guard !target.isEmpty, target != local else { throw TailingError.protocolFailure("请填写天鹰仪表实际 IP") }
+            try connectAndStream(local: local, target: target, ports: defaultPorts, identity: identity,
+                                 onFirstFrame: onFirstFrame)
+        }
+
+        private func connectAndStream(local: String, target: String, ports: TianyingTS150CConnection.Ports,
+                                      identity: TailingIdentity, onFirstFrame: () -> Void) throws {
             let attempt = TianyingTS150CConnection(localIP: local, targetIP: target, phone: phone, ports: ports,
                 identity: identity, prepareVideo: { [weak self] media in
                     guard let self else { throw TailingError.closed }
@@ -147,7 +162,7 @@ final class TianyingTS150COutput {
             var first = true
             while active {
                 try attempt.checkHealth()
-                if media.pullsFrames { try attempt.waitForPull() }
+                if media.pullsFrames { try attempt.waitForPull(timeout: first ? Wire.receiveTimeout : nil) }
                 while active && ProcessInfo.processInfo.systemUptime < nextFrame {
                     Thread.sleep(forTimeInterval: min(interval, 0.02))
                 }
