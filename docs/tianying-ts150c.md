@@ -84,6 +84,8 @@ CarWithin 当前在 iPhone 上启动本机 CarPlay，接收画面并通过 PXC/E
 
 ## 验证与构建
 
+- 提交 `9c61bf2` 通过 Xcode 26.6 iPhone Release 构建、天鹰协议与 TCP 模拟仪表回归，以及原有 PXC 和春风回归。推帧用例在同一条 TCP 连接上等待超过 9 秒，期间仪表读到零长度帧并保持心跳，随后成功解码 `816×496` 首个关键帧。实车出画待验证。未签名 IPA 的 SHA-256 为 `327009749d7166f3f845fa7dc53362c616c12e4efc54e41ee616d462a9c23dc8`。[镜像进入与首帧迟到的构建记录](https://github.com/suooduo/CarWithin/actions/runs/47284598686)
+
 - 第六轮提交 `5f581b7` 已通过 Xcode 26.6 的 iPhone Release 构建、天鹰协议单测、TCP 模拟仪表、完整视频链路和原有 PXC 回归。未签名 IPA 的 SHA-256 为 `400af4523c73961d01ac87961fb8f727b8442e65ca940826a454e24ab824af2c`，ZIP 完整性、arm64 App、小组件及包内诊断日志均已核对。[第六轮构建与测试](https://github.com/suooduo/CarWithin/actions/runs/47280873736)
 - 第五轮提交 `cbbaded` 已通过 Xcode 26.6 的 iPhone Release 构建、天鹰协议单测、TCP 模拟仪表和原有 PXC 回归。测试核对了 `810×490 → 816×496` 的实际媒体应答、`10921` 三组请求与应答日志，以及 H.264 首帧。新未签名 IPA 的 SHA-256 为 `8e49516207bf42fb3a23522f70d10ce5d9b1cd488988e27ab28bfa4f08c54032`。[第五轮构建与测试](https://github.com/suooduo/CarWithin/actions/runs/47278331598)
 - 第四轮提交 `b5a4798` 已通过 Xcode 26.6 的 iPhone Release 构建、天鹰协议单测、TCP 模拟仪表和原有 PXC 回归。模拟仪表收到投屏状态后完成媒体配置、开流和 H.264 首帧推送、拉取。新未签名 IPA 的 SHA-256 为 `384b0ea1df645c5c39fae7d6154fdbcce75862012808e4f10115d03353f12d54`，ZIP 完整性、arm64 App 和小组件均已核对。[第四轮构建与测试](https://github.com/suooduo/CarWithin/actions/runs/47273317136)
