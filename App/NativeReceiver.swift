@@ -222,7 +222,7 @@ final class NativeReceiver {
                         self.tianyingTS150C.start(localAddress: configuration.address, targetAddress: address, phone: phone,
                             appDisplay: display, onState: state, onLog: log, requestKeyframe: keyframe)
                     } else {
-                        state("天鹰 TS150C 无法读取手机屏幕尺寸")
+                        DispatchQueue.main.async { state("天鹰 TS150C 无法读取手机屏幕尺寸") }
                     }
                 } else if profile.transport == .kove800XEY {
                     self.kove800XEY.start(targetAddress: address.isEmpty ? profile.defaultAddress : address,
