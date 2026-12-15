@@ -77,3 +77,9 @@ jobs:
         timeout-minutes: 3
         shell: bash
         run: bash Tools/test_tailing.sh
+
+      - name: Check motorcycle profiles and TS150C settings migration
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        timeout-minutes: 3
+        shell: bash
+        run: bash Tools/test_motorcycle.sh

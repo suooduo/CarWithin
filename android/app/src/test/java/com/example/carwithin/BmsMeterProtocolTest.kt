@@ -82,4 +82,96 @@ class BmsMeterProtocolTest {
         assertTrue(jbd.append(response.copyOfRange(4, 6), 3300).isEmpty())
         assertArrayEquals(hex("DDA50300FFFD77"), jbd.request(3500))
     }
+    @Test fun jbdLegacyChallengeUsesProvidedMacAndPassword() {
+        val session = JbdBmsSession("Ab1234", "AA:BB:CC:DD:EE:FF")
+        fun reply(command: Int, value: Int) =
+            byteArrayOf(-1, -86, command.toByte(), 1, value.toByte(), (command + 1 + value).toByte())
+        session.request(0)
+        session.request(3100)
+        session.append(reply(0x15, 1), 3200)
+        assertArrayEquals("000000".toByteArray(), session.request(3300)!!.copyOfRange(4, 10))
+        session.append(reply(0x15, 0), 3400)
+        assertEquals(0x17.toByte(), session.request(3500)!![2])
+        session.append(reply(0x17, 9), 3600)
+        val expected = hex("AA BB CC DD EE FF".replace(" ", "")).mapIndexed { i, b ->
+            ((b.toInt() xor "Ab1234"[i].code) + 9).toByte()
+        }.toByteArray()
+        assertArrayEquals(expected, session.request(3700)!!.copyOfRange(4, 10))
+        session.append(reply(0x18, 0), 3800)
+        assertArrayEquals(hex("DDA50300FFFD77"), session.request(3900))
+    }
+
+    @Test fun shouquPushAndKoveUseDistinctMediaFraming() {
+        val shouqu = ByteBuffer.allocate(30).order(ByteOrder.LITTLE_ENDIAN)
+        shouqu.putShort(1024).putShort(543).putInt(8, 3).put(29, 1)
+        assertArrayEquals(hex("030000000004200201"), ShouquConnection.pushMediaReply(shouqu.array()))
+        val pxc = ByteBuffer.allocate(30).order(ByteOrder.LITTLE_ENDIAN)
+        pxc.putShort(1025).putShort(515).putInt(24).putInt(0).put(29, 1)
+        assertArrayEquals(hex("020000000004040201"), TailingConnection.easyConnCaptureReply(pxc.array()))
+        val annexB = hex("000000016701000000016502")
+        val media = Kove450RRConnection.hardVideoPacket(annexB, 1)
+        assertArrayEquals(hex("AABBCC00000000001000000001000000") + annexB, media)
+        assertTrue(InstrumentModel.SHOUQU_FIVE.matches("SQ_0102"))
+        assertFalse(InstrumentModel.SHOUQU_43.matches("SQ_0102"))
+    }
+
+    @Test fun csvPreservesIntervalTimesAndExtrema() {
+        val read = BmsReading(60, 69.7, null, null, null)
+        val ride = BatteryRide(0, "", "").sample(read, 253, null)
+            .sample(read.copy(volts = 68.5), 1111, 253)
+        assertTrue(ride.voltageCsv().endsWith("0.253,1.111,68.500,69.700,68.500,true,interval\r\n"))
+    }
+
+    @Test fun cfmoto800MtxProfileCaptureAndTimeSync() {
+        val profile = InstrumentModel.CFMOTO_800MTX.profile!!
+        assertEquals(448, profile.width())
+        assertEquals(736, profile.height())
+        assertEquals(30, profile.avcLevel())
+        assertEquals(profile, StreamProfile.decode(profile.encode()))
+        assertTrue(profile.easyConn())
+        assertTrue(profile.cfmoto800Mtx())
+        assertTrue(InstrumentModel.CFMOTO_800MTX.usesNamedAp)
+        assertTrue(InstrumentModel.CFMOTO_800MTX.matches("CFMOTO-1234AB"))
+        assertTrue(InstrumentModel.CFMOTO_800MTX.matches("DIRECT-CFMOTO_ABCD"))
+
+        val pxc800 = ByteBuffer.allocate(30).order(ByteOrder.LITTLE_ENDIAN)
+        pxc800.putShort(800).putShort(951).putInt(8, 2).put(29, 1.toByte())
+        assertArrayEquals(hex("020000002003B00301"), TailingConnection.easyConnCaptureReply(pxc800.array(), true))
+
+        val hdPortrait = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
+            .putShort(720).putShort(1280).putInt(30).putInt(2).array()
+        val hdReply = TailingConnection.easyConnCaptureReply(hdPortrait, true)
+        val parsedHd = ByteBuffer.wrap(hdReply).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(720, java.lang.Short.toUnsignedInt(parsedHd.getShort(4)))
+        assertEquals(1280, java.lang.Short.toUnsignedInt(parsedHd.getShort(6)))
+
+        try {
+            TailingConnection.easyConnCaptureReply(hdPortrait, false)
+            fail("Expected default EasyConn to reject height > 1080")
+        } catch (_: java.io.IOException) { }
+
+        val oversized = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
+            .putShort(1200).putShort(1920).putInt(30).putInt(2).array()
+        try {
+            TailingConnection.easyConnCaptureReply(oversized, true)
+            fail("Expected 800MT-X to reject total pixels > 1920*1080")
+        } catch (_: java.io.IOException) { }
+
+        val validSync = ByteArray(45)
+        validSync[0] = -2; validSync[8] = 1
+        "2026-12-06 11:30:00.123000000".toByteArray().copyInto(validSync, 16)
+        assertArrayEquals(validSync, TailingConnection.easyConnTimeSyncReply(validSync))
+
+        val epochSync = ByteArray(45)
+        "1970-01-01 00:00:05.000000000".toByteArray().copyInto(epochSync, 16)
+        val epochReply = TailingConnection.easyConnTimeSyncReply(epochSync)
+        assertEquals(45, epochReply.size)
+        val stamp = String(epochReply, 16, 29, Charsets.UTF_8)
+        assertFalse(stamp.startsWith("1970"))
+        assertTrue(stamp.contains(":"))
+
+        val emptyReply = TailingConnection.easyConnTimeSyncReply(ByteArray(0))
+        assertEquals(45, emptyReply.size)
+        assertEquals(-2, ByteBuffer.wrap(emptyReply).order(ByteOrder.LITTLE_ENDIAN).getInt(0))
+    }
 }
