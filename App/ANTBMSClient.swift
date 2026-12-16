@@ -155,7 +155,7 @@ final class ANTBMSClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
         automaticReconnect = true
         sample=nil;lastReadingUptime=nil
         let selection = Selection(id: id, name: device.name ?? "未命名设备", family: family)
-        if requiresConfirmation { pendingSelection = selection }
+        if requiresConfirmation || family.requiresTrial { pendingSelection = selection }
         else { pendingSelection = nil; persist(selection) }
         reconnectWork?.cancel();reconnectWork=nil;scanTimeout?.cancel();scanTimeout=nil
         central?.stopScan();scanRequested=false;clearConnection();retryDelay=2
@@ -195,7 +195,10 @@ final class ANTBMSClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
         guard let id=selectedID else { return }
         automaticReconnect = true
         if let pendingSelection { self.pendingSelection = Selection(id: id, name: pendingSelection.name, family: family) }
-        else { defaults.set(family.rawValue,forKey:"bmsFamily."+id.uuidString) }
+        else if family.requiresTrial {
+            pendingSelection = Selection(id: id, name: selectedName, family: family)
+        } else { defaults.set(family.rawValue,forKey:"bmsFamily."+id.uuidString) }
+        sample = nil
         lastReadingUptime=nil
         reconnectWork?.cancel();reconnectWork=nil;scanTimeout?.cancel();scanTimeout=nil;central?.stopScan();clearConnection()
         if enabled { connectRememberedOrScan() } else { update(family.supportDescription) }
