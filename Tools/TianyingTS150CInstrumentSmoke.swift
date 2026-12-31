@@ -10,6 +10,7 @@ enum TianyingTS150CInstrumentSmoke {
     private static let fakeHUID = "fixture-instrument"
 
     static func main() throws {
+        try verifyConnectionOrder()
         let probe = try TailingSocket.listening(localIP: loopback, port: 0)
         defer { probe.close() }
         let reserved = try (0..<3).map { _ in try TailingSocket.listening(localIP: loopback, port: 0) }
@@ -17,7 +18,7 @@ enum TianyingTS150CInstrumentSmoke {
             media: reserved[1].localPort, video: reserved[2].localPort, probe: probe.localPort)
         reserved.forEach { $0.close() }
         let identity = try TailingIdentity(key: TianyingTS150CIdentity.generateKey(), phoneID: UUID().uuidString)
-        for scenario in [Scenario.probeRejected, .timeout, .badStatusReply, .statusTimeout, .peerTimeout, .badSignature, .encoderFailure, .pull, .push] {
+        for scenario in [Scenario.probeRejected, .silentProbe, .timeout, .badStatusReply, .statusTimeout, .peerTimeout, .badSignature, .encoderFailure, .pull, .push] {
             FileHandle.standardError.write(Data("Tianying TS150C TCP scenario: \(scenario)\n".utf8))
             try simulate(scenario, probe: probe, ports: ports, identity: identity)
         }
@@ -32,7 +33,73 @@ enum TianyingTS150CInstrumentSmoke {
         print("Tianying TS150C: codec 1, JPEG byte target, delayed source, TCP pull and push, decoded 640x480 JPEG and full-frame edges passed")
     }
 
-    private enum Scenario { case probeRejected, timeout, badStatusReply, statusTimeout, peerTimeout, badSignature, encoderFailure, pull, push }
+    private static func verifyConnectionOrder() throws {
+        typealias Network = TianyingTS150COutput.Network
+        let gateway = "192.168.4.1"
+        let rejected = TianyingTS150CConnection.ProbeFailure(cause: TailingError.timeout("fixture"))
+        var events = [String]()
+        var service = ("192.168.4.8", UInt16(10931))
+        let network = Network(local: "192.168.4.2", gateway: gateway) {
+            events.append("discovery")
+            return service
+        }
+        try network.connect(target: "", active: { true }, log: { _ in }) { host, ports, preferred in
+            precondition(preferred && ports.probe == 10930)
+            events.append(host)
+        }
+        precondition(events == [gateway], "discovery must not run when direct succeeds")
+        for target in ["", gateway] {
+            events.removeAll()
+            try network.connect(target: target, active: { true }, log: { _ in }) { host, ports, preferred in
+                events.append("\(host):\(ports.probe)")
+                if preferred { throw rejected }
+            }
+            precondition(events == ["192.168.4.1:10930", "discovery", "192.168.4.8:10931"])
+        }
+        events.removeAll()
+        service = (gateway, 10931)
+        try network.connect(target: "", active: { true }, log: { _ in }) { host, ports, preferred in
+            events.append("\(host):\(ports.probe)")
+            if preferred { throw rejected }
+        }
+        precondition(events == ["192.168.4.1:10930", "discovery", "192.168.4.1:10931"])
+        events.removeAll()
+        service = (gateway, 10930)
+        do {
+            try network.connect(target: "", active: { true }, log: { _ in }) { host, _, _ in
+                events.append(host)
+                throw rejected
+            }
+            preconditionFailure("duplicate mDNS result must preserve the original failure")
+        } catch is TianyingTS150CConnection.ProbeFailure {}
+        precondition(events == [gateway, "discovery"])
+        events.removeAll()
+        var running = true
+        try network.connect(target: "", active: { running }, log: { _ in }) { _, _, _ in
+            running = false
+            throw rejected
+        }
+        precondition(events.isEmpty)
+        try network.connect(target: "192.168.4.5", active: { true }, log: { _ in }) { host, _, preferred in
+            precondition(!preferred)
+            events.append(host)
+        }
+        precondition(events == ["192.168.4.5"])
+        events.removeAll()
+        let other = Network(local: "192.168.7.2", gateway: "192.168.7.1") {
+            events.append("discovery")
+            return ("192.168.7.3", 10930)
+        }
+        try other.connect(target: "", active: { true }, log: { _ in }) { host, _, preferred in
+            precondition(!preferred)
+            events.append(host)
+            if host == "192.168.7.3" { throw rejected }
+        }
+        precondition(events == ["discovery", "192.168.7.3", "192.168.7.1"])
+        print("Tianying TS150C: direct first, lazy discovery, deduplication, cancellation and manual IP passed")
+    }
+
+    private enum Scenario { case probeRejected, silentProbe, timeout, badStatusReply, statusTimeout, peerTimeout, badSignature, encoderFailure, pull, push }
 
     private final class VideoFixture: @unchecked Sendable {
         private let lock = NSLock()
@@ -131,7 +198,7 @@ enum TianyingTS150CInstrumentSmoke {
         let completion = Completion()
         let handshakeTimeout: TimeInterval = scenario == .timeout ? 0.15 : (scenario == .statusTimeout ? 15 : 6)
         DispatchQueue.global().async {
-            completion.finish(Result { try phoneSession.start(timeout: handshakeTimeout) })
+            completion.finish(Result { try phoneSession.start(timeout: handshakeTimeout, probeBudget: scenario == .silentProbe ? 0.5 : nil) })
         }
 
         let cancelAccept = DispatchWorkItem { probe.close() }
@@ -150,6 +217,13 @@ enum TianyingTS150CInstrumentSmoke {
         precondition(query.command == 0x70000010)
         let discovery = try TailingProtocol.object(query.payload)
         precondition(discovery["packageName"] as? String == phone.package)
+        if scenario == .silentProbe {
+            do { _ = try completion.wait(timeout: 2); preconditionFailure("expected fast probe timeout") }
+            catch let error as TianyingTS150CConnection.ProbeFailure {
+                guard let cause = error.cause as? TailingError, case .timeout = cause else { throw error }
+            }
+            return
+        }
         let probeReply = try TailingProtocol.json(["status": scenario != .probeRejected])
         try announcement.write(TailingProtocol.control(0x70000011, payload: probeReply))
         announcement.close()
@@ -410,7 +484,7 @@ enum TianyingTS150CInstrumentSmoke {
         let logs = LogFixture()
         let requestMarker = "fixture requested a source keyframe"
         let output = TianyingTS150COutput(locateInstrument: { _, _ in
-            [.init(local: loopback, target: loopback, ports: ports)]
+            .init(local: loopback, gateway: loopback, ports: ports) { preconditionFailure("unexpected mDNS lookup") }
         }, loadIdentity: { identity })
         output.start(localAddress: loopback, targetAddress: loopback,
             phone: .init(package: "CarWithin.fixture", versionCode: 1, model: "Fixture", systemVersion: "0"),

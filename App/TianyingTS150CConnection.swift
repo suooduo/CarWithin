@@ -56,7 +56,8 @@ final class TianyingTS150CConnection: @unchecked Sendable {
         self.log = log
     }
 
-    func start(timeout: TimeInterval = TianyingTS150CProtocol.handshakeTimeout) throws -> TianyingTS150CProtocol.Media {
+    func start(timeout: TimeInterval = TianyingTS150CProtocol.handshakeTimeout,
+               probeBudget: TimeInterval? = nil) throws -> TianyingTS150CProtocol.Media {
         let listeners = try [ports.control, ports.media, ports.video].map { port in
             let socket = try track(TailingSocket.create())
             try socket.listen(localIP: localIP, port: port)
@@ -66,7 +67,7 @@ final class TianyingTS150CConnection: @unchecked Sendable {
             DispatchQueue.global(qos: .userInitiated).async { [self] in accept(socket, port: port) }
         }
         log("监听 TCP \(ports.control)/\(ports.media)/\(ports.video)，探测 \(targetIP):\(ports.probe)")
-        do { try probe() }
+        do { try probe(budget: probeBudget) }
         catch { throw ProbeFailure(cause: error) }
         return try condition.withLock {
             let deadline = Date().addingTimeInterval(timeout)
@@ -80,13 +81,20 @@ final class TianyingTS150CConnection: @unchecked Sendable {
         }
     }
 
-    private func probe() throws {
+    private func probe(budget: TimeInterval?) throws {
+        let deadline = budget.map { ProcessInfo.processInfo.systemUptime + $0 }
+        func remaining(_ standard: TimeInterval) throws -> TimeInterval {
+            guard let deadline else { return standard }
+            let left = deadline - ProcessInfo.processInfo.systemUptime
+            guard left > 0 else { throw TailingError.timeout("天鹰直连探测") }
+            return min(left, standard)
+        }
         let socket = try track(TailingSocket.create())
         defer { release(socket) }
-        try socket.connect(localIP: localIP, remoteIP: targetIP, port: ports.probe)
+        try socket.connect(localIP: localIP, remoteIP: targetIP, port: ports.probe, timeout: remaining(3))
         let request = try TailingProtocol.json(["phoneType": "Android", "packageName": phone.package])
-        try socket.write(TailingProtocol.control(Wire.Control.probe, payload: request))
-        let reply = try TailingProtocol.readControl { try socket.readExactly($0, timeout: 3) }
+        try socket.write(TailingProtocol.control(Wire.Control.probe, payload: request), timeout: remaining(5))
+        let reply = try TailingProtocol.readControl { try socket.readExactly($0, timeout: remaining(3)) }
         guard try Wire.probeAccepted(reply) else { throw TailingError.protocolFailure("仪表拒绝投屏探测") }
         log("仪表确认探测 0x70000011，等待回连")
     }

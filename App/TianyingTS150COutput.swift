@@ -5,14 +5,52 @@ import VideoToolbox
 
 /// Experimental TS150C video output. NativeReceiver owns it on its receiver queue.
 final class TianyingTS150COutput {
-    struct Endpoint {
+    struct Network {
         let local: String
-        let target: String
+        let gateway: String
         var ports = TianyingTS150CConnection.Ports()
-        var discovered = false
+        let discover: () throws -> (address: String, port: UInt16)?
+
+        // Discovery can block for four seconds. Only call it after the preferred
+        // endpoint fails, or on a different subnet where that endpoint isn't local.
+        func connect(target: String, active: () -> Bool, log: (String) -> Void,
+                     attempt: (String, TianyingTS150CConnection.Ports, Bool) throws -> Void) throws {
+            guard active() else { return }
+            let preferGateway = gateway == "192.168.4.1" && gateway != local
+            if !target.isEmpty && !(preferGateway && target == gateway) {
+                return try attempt(target, ports, false)
+            }
+            var failure: TianyingTS150CConnection.ProbeFailure?
+            if preferGateway {
+                log("优先直连 \(gateway):\(ports.probe)")
+                do { return try attempt(gateway, ports, true) }
+                catch let error as TianyingTS150CConnection.ProbeFailure {
+                    guard active() else { return }
+                    failure = error
+                    log("直连失败，开始 EasyConn mDNS 自动发现 · \(error.localizedDescription)")
+                }
+            }
+            let service = try discover()
+            guard active() else { return }
+            if let service, service.address != local {
+                let sameGateway = service.address == gateway && service.port == ports.probe
+                if sameGateway, let failure { throw failure }
+                var advertised = ports
+                advertised.probe = service.port
+                log("EasyConn mDNS 找到 \(service.address):\(service.port)")
+                do { return try attempt(service.address, advertised, false) }
+                catch let error as TianyingTS150CConnection.ProbeFailure {
+                    guard failure == nil, !sameGateway, gateway != local else { throw error }
+                    log("mDNS 地址探测失败，改用 \(gateway):\(ports.probe) · \(error.localizedDescription)")
+                }
+            }
+            if let failure { throw failure }
+            guard gateway != local else { throw TailingError.protocolFailure("请填写天鹰仪表实际 IP") }
+            if active() { try attempt(gateway, ports, false) }
+        }
     }
 
-    typealias LocateInstrument = (_ configuredLocal: String, _ configuredTarget: String) throws -> [Endpoint]
+    typealias LocateInstrument = (_ configuredLocal: String, _ configuredTarget: String) throws -> Network
 
     private let locateInstrument: LocateInstrument
     private let loadIdentity: () throws -> TailingIdentity
@@ -161,26 +199,14 @@ final class TianyingTS150COutput {
         }
 
         private func connectAndStream(identity: TailingIdentity, resuming: Bool, onFirstFrame: () -> Void) throws {
-            let endpoints = try locateInstrument(localAddress, targetAddress)
-            for (index, endpoint) in endpoints.enumerated() {
-                if endpoint.discovered {
-                    log("EasyConn mDNS 找到 \(endpoint.target):\(endpoint.ports.probe)")
-                }
-                do {
-                    try connectAndStream(local: endpoint.local, target: endpoint.target, ports: endpoint.ports,
-                                         identity: identity, resuming: resuming, onFirstFrame: onFirstFrame)
-                    return
-                } catch let error as TianyingTS150CConnection.ProbeFailure {
-                    guard active else { return }
-                    guard index + 1 < endpoints.count else { throw error }
-                    let fallback = endpoints[index + 1]
-                    log("mDNS 地址探测失败，改用 \(fallback.target):\(fallback.ports.probe) · \(error.localizedDescription)")
-                }
+            let network = try locateInstrument(localAddress, targetAddress)
+            try network.connect(target: targetAddress, active: { self.active }, log: log) { target, ports, preferred in
+                try connectAndStream(local: network.local, target: target, ports: ports, preferred: preferred,
+                                     identity: identity, resuming: resuming, onFirstFrame: onFirstFrame)
             }
-            throw TailingError.protocolFailure("请填写天鹰仪表实际 IP")
         }
 
-        private func connectAndStream(local: String, target: String, ports: TianyingTS150CConnection.Ports,
+        private func connectAndStream(local: String, target: String, ports: TianyingTS150CConnection.Ports, preferred: Bool,
                                       identity: TailingIdentity, resuming: Bool, onFirstFrame: () -> Void) throws {
             let attempt = lock.withLock { () -> TianyingTS150CConnection? in
                 guard !stopped else { return nil }
@@ -199,7 +225,12 @@ final class TianyingTS150COutput {
                 lock.withLock { if connection === attempt { connection = nil } }
                 queue.sync { encoder?.invalidate(); encoder = nil }
             }
-            let media = try attempt.start()
+            let media: Wire.Media
+            do { media = try attempt.start(probeBudget: preferred ? 1.5 : nil) }
+            catch let error as TailingError where preferred && error.isTransportInterruption {
+                // A probe can succeed even if the instrument never calls back.
+                throw TianyingTS150CConnection.ProbeFailure(cause: error)
+            }
             if resuming {
                 // A cached image from before the outage must not count as successful recovery.
                 // Keep the live decoder and parameter sets; discard only the stale picture.
