@@ -141,6 +141,8 @@ enum MotorcycleProfile: String, CaseIterable {
     }
 
     var width: Int {
+        // TS150C reports 640×480 on PXC. Match CarPlay's aspect ratio at the source.
+        if self == .tianyingTS150C { return 640 }
         if self == .cycloneRC401 { return 784 }
         if self == .kaiweiT502X { return 624 }
         if self == .cycloneRT250 || self == .vogeSR250GT { return 1024 }
@@ -163,6 +165,7 @@ enum MotorcycleProfile: String, CaseIterable {
         case .kove450Rally: return 1280; case .kove800X: return 600; case .ns150la: return 896; case .ns150gx25: return 1600; default: return 1280 }
     }
     var height: Int {
+        if self == .tianyingTS150C { return 480 }
         if self == .cycloneRC401 { return 512 }
         if self == .kaiweiT502X { return 1296 }
         if self == .cycloneRT250 { return 528 }
@@ -221,7 +224,7 @@ enum MotorcycleProfile: String, CaseIterable {
         if shouquVideoSize != nil { return CWL("H.264 · 跟随仪表尺寸") }
         if self == .kove650 { return "ITY · H.264 · 1280×640 · 25 FPS" }
         switch transport {
-        case .tianyingTS150C: return CWL("EasyConn / PXC · 实车待验证")
+        case .tianyingTS150C: return CWL("EasyConn / PXC · 640×480 源画面 · JPEG / H.264")
         case .kove800XEY: return "592×800 · H.264 · 30 FPS"
         case .kove450RRH264: return CWL("640×352 · H.264 · 目标 30 FPS · 原厂仪表")
         case .erya: return CWL("Erya · JPEG · 目标 10 FPS · 尺寸由仪表协商")

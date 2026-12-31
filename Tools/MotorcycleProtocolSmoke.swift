@@ -75,6 +75,9 @@ final class ThinkerRideBLE {
             try expect(Set(MotorcycleProfile.allCases.filter { $0.transport == transport }) == expected, "\(transport) profile mapping")
         }
         try expect(MotorcycleProfile.tianyingTS150C.autoStartPxcProfile == nil, "TS150C retains its own discovery path")
+        let tianying = MotorcycleProfile.tianyingTS150C
+        try expect(tianying.width == 640 && tianying.height == 480 && tianying.fps == 30,
+                   "TS150C uses its native 4:3 CarPlay canvas")
         try tianyingSettingsMigration()
         let benelli = [MotorcycleProfile.benelli552X2024, .benelli552X2024Test2, .benelli552X2025, .benelli552X2026]
         try expect(Set(benelli.map(\.rawValue)).count == 4, "552X years have independent persistence keys")

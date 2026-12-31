@@ -1,3 +1,4 @@
+import CoreGraphics
 import CoreMedia
 import CoreVideo
 import Foundation
@@ -28,7 +29,7 @@ enum TianyingTS150CInstrumentSmoke {
         for fps: UInt32 in [0, 20] {
             try verifyOutputPipeline(probe: probe, ports: ports, identity: identity, requestedFPS: fps, jpeg: true)
         }
-        print("Tianying TS150C: codec 1, JPEG byte target, delayed source, TCP pull and push, decoded 640x480 JPEG passed")
+        print("Tianying TS150C: codec 1, JPEG byte target, delayed source, TCP pull and push, decoded 640x480 JPEG and full-frame edges passed")
     }
 
     private enum Scenario { case probeRejected, timeout, badStatusReply, statusTimeout, peerTimeout, badSignature, encoderFailure, pull, push }
@@ -402,8 +403,10 @@ enum TianyingTS150CInstrumentSmoke {
     private static func verifyOutputPipeline(probe: TailingSocket, ports: TianyingTS150CConnection.Ports,
                                              identity: TailingIdentity, requestedFPS: UInt32, jpeg: Bool = false) throws {
         let source = VideoFixture()
-        try source.prepare(width: 320, height: 240)
-        let input = try source.keyframe(width: 320, height: 240, shade: 64)
+        let nativeJPEG = jpeg && requestedFPS == 0
+        let width = nativeJPEG ? 640 : 320, height = nativeJPEG ? 480 : 240
+        try source.prepare(width: width, height: height)
+        let input = try source.keyframe(width: width, height: height, shade: jpeg ? 160 : 64)
         let logs = LogFixture()
         let requestMarker = "fixture requested a source keyframe"
         let output = TianyingTS150COutput(locateInstrument: { _, _ in
@@ -445,19 +448,35 @@ enum TianyingTS150CInstrumentSmoke {
         }
         output.append(input, codec: .h264, keyframe: true)
         let sourceLog = try logs.waitFor("CarPlay 首帧解码完成")
-        precondition(sourceLog.contains("320×240") && sourceLog.contains("解码耗时") && sourceLog.contains(" ms"))
+        precondition(sourceLog.contains("\(width)×\(height)") && sourceLog.contains("解码耗时") && sourceLog.contains(" ms"))
         if jpeg {
             // The first 114 must get the late JPEG itself, not a zero followed by a second pull.
             let first = try readNonemptyFrame(video)
-            _ = try logs.waitFor("JPEG 目标 20000 字节")
+            let target = nativeJPEG ? 25_600 : 20_000
+            _ = try logs.waitFor("JPEG 目标 \(target) 字节")
             _ = try logs.waitFor("已发送首个 JPEG 帧")
-            precondition(first.count <= 20_000)
+            precondition(first.count <= target)
             precondition(first.starts(with: [0xff, 0xd8]) && first.suffix(2) == Data([0xff, 0xd9]))
             guard let source = CGImageSourceCreateWithData(first as CFData, nil),
                   let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
                 preconditionFailure("invalid JPEG")
             }
             precondition(image.width == 640 && image.height == 480)
+            // A correctly sized JPEG can still contain a letterboxed 640×360 picture.
+            guard let gray = CGContext(data: nil, width: 640, height: 480, bitsPerComponent: 8,
+                                       bytesPerRow: 640, space: CGColorSpaceCreateDeviceGray(),
+                                       bitmapInfo: CGImageAlphaInfo.none.rawValue),
+                  let pixels = gray.data?.assumingMemoryBound(to: UInt8.self) else {
+                preconditionFailure("grayscale fixture allocation failed")
+            }
+            gray.draw(image, in: CGRect(x: 0, y: 0, width: 640, height: 480))
+            withExtendedLifetime(gray) {
+                for y in [4, 240, 475] {
+                    for x in [4, 320, 635] {
+                        precondition(pixels[y * gray.bytesPerRow + x] > 32, "unexpected black border at \(x),\(y)")
+                    }
+                }
+            }
             let repeated = requestedFPS == 0 ? try pullFrame(video) : try readNonemptyFrame(video)
             precondition(repeated == first)
             return
@@ -553,8 +572,9 @@ enum TianyingTS150CInstrumentSmoke {
         configuration.appendLE(UInt32(jpeg ? 1 : 2))
         configuration.append(Data(repeating: 0, count: 20))
         if jpeg {
-            configuration[18] = 0x20
-            configuration[19] = 0x4e
+            let target: UInt16 = requestedFPS == 0 ? 25_600 : 20_000
+            configuration[18] = UInt8(truncatingIfNeeded: target)
+            configuration[19] = UInt8(target >> 8)
         }
         configuration.append(signature.base64EncodedData())
         try medium.write(TailingProtocol.auxiliary(16, payload: configuration))

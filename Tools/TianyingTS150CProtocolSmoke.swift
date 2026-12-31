@@ -126,6 +126,11 @@ enum TianyingTS150CProtocolSmoke {
         precondition(extensionReply == Data(#"{"supportFunction":0}"#.utf8))
         let viewAreaReply = try Wire.extendedMediaReply(Data(#"{"supportFunction":2,"viewAreaConfig":{"viewCount":1}}"#.utf8))
         precondition(viewAreaReply == Data(#"{"supportFunction":2,"viewAreaConfig":{"state":0}}"#.utf8))
+        let geometry = Data(#"{"supportFunction":0,"viewAreaConfig":{"viewAreas":[{"width":640,"height":480,"safeArea":{"originY":12,"width":640,"height":456},"other":"private"}]}}"#.utf8)
+        var diagnostics = [String]()
+        let geometryReply = try Wire.extendedMediaReply(geometry) { diagnostics.append($0) }
+        precondition(geometryReply == Data(#"{"supportFunction":0,"viewAreaConfig":{"state":0}}"#.utf8))
+        precondition(diagnostics == ["仪表视区 1 个，首区 640×480 @ (0,0)，安全区 640×456 @ (0,12)"])
         try Wire.validatePull(.init(command: 114, token: 2015, payload: Data([0, 3])), first: true)
         mustFail { try Wire.validatePull(.init(command: 114, token: 2015, payload: Data([1, 3])), first: true) }
         try Wire.validatePull(.init(command: 114, token: 0, payload: Data([1, 3])), first: false)

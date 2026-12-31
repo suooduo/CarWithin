@@ -262,7 +262,7 @@ enum TianyingTS150CProtocol {
         }
     }
 
-    static func extendedMediaReply(_ payload: Data) throws -> Data {
+    static func extendedMediaReply(_ payload: Data, log: (String) -> Void = { _ in }) throws -> Data {
         let request = try TailingProtocol.object(payload)
         let flags = (request["supportFunction"] as? NSNumber)?.int32Value ?? 0
         // In the APK, only bit 0 changes this data channel to movie mode with timestamped frames.
@@ -270,7 +270,20 @@ enum TianyingTS150CProtocol {
             throw Unsupported.mode("媒体电影模式，supportFunction=\(flags)")
         }
         var reply: [String: Any] = ["supportFunction": flags]
-        if request["viewAreaConfig"] is [String: Any] { reply["viewAreaConfig"] = ["state": 0] }
+        if let config = request["viewAreaConfig"] as? [String: Any] {
+            reply["viewAreaConfig"] = ["state": 0]
+            // As in ViewAreaConfig.initDisplayArea, inspect the first rectangle.
+            // Only report numeric geometry, never the raw extension or device metadata.
+            func rect(_ area: [String: Any]) -> String {
+                guard let w = area["width"] as? Int, let h = area["height"] as? Int else { return "未提供尺寸" }
+                let x = area["originX"] as? Int ?? 0, y = area["originY"] as? Int ?? 0
+                return "\(w)×\(h) @ (\(x),\(y))"
+            }
+            if let areas = config["viewAreas"] as? [[String: Any]], let first = areas.first {
+                let safe = (first["safeArea"] as? [String: Any]).map(rect) ?? "未提供"
+                log("仪表视区 \(areas.count) 个，首区 \(rect(first))，安全区 \(safe)")
+            }
+        }
         return try TailingProtocol.json(reply)
     }
 

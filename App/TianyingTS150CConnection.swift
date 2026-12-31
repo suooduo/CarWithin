@@ -382,7 +382,7 @@ final class TianyingTS150CConnection: @unchecked Sendable {
                 replyLog = nil
             case Wire.Auxiliary.extend:
                 log("TCP\(ports.media) 收到媒体扩展协商 96，载荷 \(request.payload.count) 字节")
-                body = try Wire.extendedMediaReply(request.payload)
+                body = try Wire.extendedMediaReply(request.payload, log: log)
                 replyLog = "已回应媒体扩展协商 97，\(String(decoding: body, as: UTF8.self))"
             case Wire.Auxiliary.start:
                 guard let configuration = condition.withLock({ mediaSocket === socket ? media : nil }) else {
