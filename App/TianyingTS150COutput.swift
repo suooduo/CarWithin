@@ -86,7 +86,8 @@ final class TianyingTS150COutput {
         private var parameters = VideoParameterSets(codec: .h264)
         private var decoder: TailingH264Decoder?
         private var encoder: H264Encoder?
-        private var jpegSourceTime: TimeInterval?
+        private var cachedJPEG: (frame: Data, decodedAt: TimeInterval)?
+        private var jpegQuality = 80
         private var latest: DecodedFrame?
         private var reportedSourceStall = false
         private var waitingForResumedPicture = false
@@ -218,7 +219,7 @@ final class TianyingTS150COutput {
 
         private func stream(_ attempt: TianyingTS150CConnection, media: Wire.Media, videoPort: UInt16,
                             onFirstFrame: () -> Void) throws {
-            let interval = 1.0 / Double(media.encodingFPS)
+            let interval = media.codec == .jpeg && media.pullsFrames ? 0 : 1.0 / Double(media.encodingFPS)
             let mediaReadyAt = ProcessInfo.processInfo.systemUptime
             var nextFrame = mediaReadyAt
             let firstPullFrameDeadline = mediaReadyAt + Wire.receiveTimeout
@@ -230,12 +231,23 @@ final class TianyingTS150COutput {
                 while active && ProcessInfo.processInfo.systemUptime < nextFrame {
                     Thread.sleep(forTimeInterval: min(interval, 0.02))
                 }
+                // replyJEPData holds the current request for a picture. Do not consume
+                // another 114 or send H.264-style empty records while waiting.
+                if first, media.codec == .jpeg, queue.sync(execute: { latest == nil }) {
+                    let deadline = ProcessInfo.processInfo.systemUptime + Wire.jpegWait
+                    log("等待 JPEG 源画面，最多 10 秒")
+                    while active && ProcessInfo.processInfo.systemUptime < deadline {
+                        try attempt.checkHealth()
+                        Thread.sleep(forTimeInterval: 0.1)
+                        if queue.sync(execute: { latest != nil }) { break }
+                    }
+                }
                 guard active else { return }
                 let encodeStartedAt = ProcessInfo.processInfo.systemUptime
                 let encoded: (frame: Data, decodedAt: TimeInterval)?
                 do { encoded = try queue.sync { try encode(media: media, first: first) } }
                 catch H264EncoderError.frameDropped { encoded = nil }
-                nextFrame = ProcessInfo.processInfo.systemUptime + interval
+                nextFrame = (media.codec == .jpeg ? encodeStartedAt : ProcessInfo.processInfo.systemUptime) + interval
                 if let (frame, decodedAt) = encoded {
                     let writeStartedAt = ProcessInfo.processInfo.systemUptime
                     try attempt.sendVideo(frame)
@@ -252,7 +264,7 @@ final class TianyingTS150COutput {
                         report("正在发送到天鹰仪表 · \(media.width)×\(media.height) · \(media.codec.name)")
                     }
                 } else if media.pullsFrames || first {
-                    if media.pullsFrames, first, ProcessInfo.processInfo.systemUptime >= firstPullFrameDeadline {
+                    if media.codec == .h264, media.pullsFrames, first, ProcessInfo.processInfo.systemUptime >= firstPullFrameDeadline {
                         throw TailingError.timeout("等待 CarPlay H.264 关键帧")
                     }
                     try attempt.sendVideo(nil)
@@ -339,7 +351,8 @@ final class TianyingTS150COutput {
             encoder?.invalidate()
             encoder = nil
             lock.withLock { encodeResult = nil }
-            jpegSourceTime = nil
+            cachedJPEG = nil
+            jpegQuality = 80
             guard media.codec == .h264 else { return }
             encoder = try H264Encoder(width: media.width, height: media.height, fps: media.encodingFPS,
                 bitrate: media.bitrate, profileLevel: kVTProfileLevel_H264_Baseline_AutoLevel) { [weak self] result in
@@ -358,12 +371,16 @@ final class TianyingTS150COutput {
                 requestKeyframe()
             }
             if media.codec == .jpeg {
+                if let cachedJPEG, cachedJPEG.decodedAt == latest.decodedAt { return cachedJPEG }
                 let bounds = CGRect(x: 0, y: 0, width: media.width, height: media.height)
-                guard let jpeg = canvas.jpeg(latest.image, in: bounds, refresh: jpegSourceTime != latest.decodedAt) else {
+                guard let jpeg = media.fitJPEG(startingQuality: jpegQuality, encode: { quality in
+                    canvas.jpeg(latest.image, in: bounds, refresh: true, quality: quality)
+                }) else {
                     throw TailingError.protocolFailure("天鹰 JPEG 编码失败")
                 }
-                jpegSourceTime = latest.decodedAt
-                return (jpeg, latest.decodedAt)
+                jpegQuality = jpeg.quality
+                cachedJPEG = (jpeg.data, latest.decodedAt)
+                return cachedJPEG
             }
             guard let encoder else { return nil }
             return try autoreleasepool {

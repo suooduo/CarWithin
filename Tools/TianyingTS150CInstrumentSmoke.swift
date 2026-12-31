@@ -28,7 +28,7 @@ enum TianyingTS150CInstrumentSmoke {
         for fps: UInt32 in [0, 20] {
             try verifyOutputPipeline(probe: probe, ports: ports, identity: identity, requestedFPS: fps, jpeg: true)
         }
-        print("Tianying TS150C: codec 1, TCP pull and push, decoded 640x480 JPEG passed")
+        print("Tianying TS150C: codec 1, JPEG byte target, delayed source, TCP pull and push, decoded 640x480 JPEG passed")
     }
 
     private enum Scenario { case probeRejected, timeout, badStatusReply, statusTimeout, peerTimeout, badSignature, encoderFailure, pull, push }
@@ -436,20 +436,33 @@ enum TianyingTS150CInstrumentSmoke {
             output.requestMirrorProjection()
             try acknowledgeMirrorPage(reverse)
         }
+        if jpeg {
+            if requestedFPS == 0 {
+                try video.write(TailingProtocol.auxiliary(114, payload: Data([0, 1])))
+            }
+            _ = try logs.waitFor("等待 JPEG 源画面")
+            Thread.sleep(forTimeInterval: 0.25)
+        }
         output.append(input, codec: .h264, keyframe: true)
         let sourceLog = try logs.waitFor("CarPlay 首帧解码完成")
         precondition(sourceLog.contains("320×240") && sourceLog.contains("解码耗时") && sourceLog.contains(" ms"))
-        let first = requestedFPS == 0 ? try pullFrame(video) : try readFirstPushedFrame(video)
         if jpeg {
+            // The first 114 must get the late JPEG itself, not a zero followed by a second pull.
+            let first = try readNonemptyFrame(video)
+            _ = try logs.waitFor("JPEG 目标 20000 字节")
             _ = try logs.waitFor("已发送首个 JPEG 帧")
+            precondition(first.count <= 20_000)
             precondition(first.starts(with: [0xff, 0xd8]) && first.suffix(2) == Data([0xff, 0xd9]))
             guard let source = CGImageSourceCreateWithData(first as CFData, nil),
                   let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
                 preconditionFailure("invalid JPEG")
             }
             precondition(image.width == 640 && image.height == 480)
+            let repeated = requestedFPS == 0 ? try pullFrame(video) : try readNonemptyFrame(video)
+            precondition(repeated == first)
             return
         }
+        let first = requestedFPS == 0 ? try pullFrame(video) : try readFirstPushedFrame(video)
         let sendLog = try logs.waitFor("已发送首个 H.264 关键帧")
         precondition(sendLog.contains("媒体就绪后") && sendLog.contains("TCP 写入") && sendLog.contains(" ms"))
         try verifyFrame(first, width: 816, height: 496)
@@ -539,6 +552,10 @@ enum TianyingTS150CInstrumentSmoke {
         configuration.appendLE(requestedFPS)
         configuration.appendLE(UInt32(jpeg ? 1 : 2))
         configuration.append(Data(repeating: 0, count: 20))
+        if jpeg {
+            configuration[18] = 0x20
+            configuration[19] = 0x4e
+        }
         configuration.append(signature.base64EncodedData())
         try medium.write(TailingProtocol.auxiliary(16, payload: configuration))
         let reply = try readAuxiliary(medium)
@@ -567,6 +584,10 @@ enum TianyingTS150CInstrumentSmoke {
 
     private static func pullFrame(_ video: TailingSocket) throws -> Data {
         try video.write(TailingProtocol.auxiliary(114, payload: Data([0, 1])))
+        return try readNonemptyFrame(video)
+    }
+
+    private static func readNonemptyFrame(_ video: TailingSocket) throws -> Data {
         let prefix = try video.readExactly(4, timeout: 4)
         let length = Int(prefix.uint32LE(0))
         precondition(length > 0)

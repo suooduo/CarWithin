@@ -7,6 +7,7 @@ enum TianyingTS150CProtocol {
     static let receiveTimeout: TimeInterval = 9
     static let heartbeatInterval: TimeInterval = 2
     static let sourceStallInterval: TimeInterval = 3
+    static let jpegWait: TimeInterval = 10
 
     static func milliseconds(since start: TimeInterval, until end: TimeInterval) -> Int {
         Int(((end - start) * 1_000).rounded())
@@ -186,6 +187,7 @@ enum TianyingTS150CProtocol {
         let height: Int
         let requestedFPS: Int
         let bitrate: Int
+        let jpegByteTarget: Int
         let extensionFlag: UInt8
         let signature: Data
 
@@ -197,14 +199,18 @@ enum TianyingTS150CProtocol {
             guard data.count >= 24 else { throw TailingError.protocolFailure("天鹰媒体配置不足 24 字节") }
             let width = Int(data.uint16LE(0)), height = Int(data.uint16LE(2))
             let fps = Int(data.uint32LE(4)), encoder = data.uint32LE(8), bitrate = Int(data.uint32LE(20))
-            guard (16...1920).contains(width), (16...1920).contains(height), min(width, height) <= 1080,
-                  (0...60).contains(fps), bitrate <= 16_000_000 else {
-                throw Unsupported.mode("媒体尺寸、帧率或码率超出 CarWithin 支持范围")
-            }
-            guard let codec = Codec(rawValue: encoder) else {
+            // ReqConfigCapture defaults an unspecified encoder to JPEG.
+            guard let codec = Codec(rawValue: encoder == 0 ? 1 : encoder) else {
                 throw Unsupported.mode("仪表请求编码 \(encoder)，当前实验档支持 JPEG（1）和 H.264（2）")
             }
+            guard (16...1920).contains(width), (16...1920).contains(height), min(width, height) <= 1080,
+                  (0...60).contains(fps), codec == .jpeg || bitrate <= 16_000_000 else {
+                throw Unsupported.mode("媒体尺寸、帧率或码率超出 CarWithin 支持范围")
+            }
             self.codec = codec
+            // Despite its name, maxQuality is the JPEG byte budget, not a percentage.
+            let maxQuality = Int(data.uint16LE(18))
+            jpegByteTarget = maxQuality == 0 ? 25_000 : maxQuality
             guard data.count > 32 else { throw Unsupported.mode("未收到明文 PXC 媒体身份回显") }
             let index = data.startIndex
             guard data[index + 27] == 0 && data[index + 26] <= 2 else {
@@ -217,6 +223,27 @@ enum TianyingTS150CProtocol {
             extensionFlag = data[index + 29]
             let encoded = String(decoding: data.dropFirst(32), as: UTF8.self).filter { !$0.isWhitespace }
             self.signature = Data(base64Encoded: encoded) ?? Data()
+        }
+
+        // Match compressJpegFitSize: keep the negotiated size, aim for 90–100% of
+        // the target, and use minimum quality if even that exceeds the target.
+        func fitJPEG(startingQuality: Int, encode: (Double) -> Data?) -> (data: Data, quality: Int)? {
+            var low = 1, high = 100
+            var quality = min(high, max(low, startingQuality))
+            var best: (data: Data, quality: Int)?
+            while low <= high {
+                guard let data = encode(Double(quality) / 100), !data.isEmpty else { return nil }
+                if data.count <= jpegByteTarget {
+                    best = (data, quality)
+                    if data.count >= jpegByteTarget * 9 / 10 { break }
+                    low = quality + 1
+                } else {
+                    if quality == 1 { return (data, quality) }
+                    high = quality - 1
+                }
+                quality = (low + high) / 2
+            }
+            return best
         }
 
         private static func alignedDimension(_ dimension: Int) -> Int {

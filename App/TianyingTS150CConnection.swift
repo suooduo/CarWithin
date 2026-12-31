@@ -365,7 +365,8 @@ final class TianyingTS150CConnection: @unchecked Sendable {
                     media = configuration
                     condition.broadcast()
                 }
-                let rate = configuration.codec == .h264 ? "，码率 \(configuration.bitrate) bit/s" : ""
+                let rate = configuration.codec == .h264 ? "，码率 \(configuration.bitrate) bit/s"
+                    : "，JPEG 目标 \(configuration.jpegByteTarget) 字节"
                 log("TCP\(ports.media) 已回应媒体配置 17，\(configuration.width)×\(configuration.height)，\(configuration.codec.name)，仪表帧率字段 \(configuration.requestedFPS)，编码 \(configuration.codec.rawValue)\(rate)")
                 request = try readAuxiliary(socket, allowIdle: true)
                 continue

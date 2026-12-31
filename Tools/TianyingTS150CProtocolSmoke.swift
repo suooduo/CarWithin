@@ -75,6 +75,29 @@ enum TianyingTS150CProtocolSmoke {
         precondition(pull.reply == Data([2, 0, 0, 0, 0x20, 0x03, 0xe0, 0x01]))
         precondition(pull.signature == Data([1, 2, 3]))
 
+        var jpegRequest = request
+        jpegRequest[8] = 0
+        let fallback = try Wire.Media(jpegRequest)
+        precondition(fallback.codec == .jpeg && fallback.reply.uint32LE(0) == 1 && fallback.jpegByteTarget == 25_000)
+        jpegRequest[8] = 1
+        jpegRequest[16] = 42 // minQuality is not the target.
+        jpegRequest[18] = 0x20
+        jpegRequest[19] = 0x4e
+        jpegRequest[29] = 1
+        let jpeg = try Wire.Media(jpegRequest)
+        precondition(jpeg.jpegByteTarget == 20_000 && jpeg.reply == fallback.reply + Data([1]))
+        for start in [1, 80, 100] {
+            var attempts = 0
+            let result = jpeg.fitJPEG(startingQuality: start) { quality in
+                attempts += 1
+                return Data(count: Int((quality * 40_000).rounded()))
+            }
+            precondition((18_000...20_000).contains(result?.data.count ?? 0) && attempts <= 8)
+        }
+        let over = jpeg.fitJPEG(startingQuality: 80) { _ in Data(count: 21_000) }
+        precondition(over?.quality == 1)
+        precondition(jpeg.fitJPEG(startingQuality: 40) { _ in nil } == nil)
+
         request[4] = 24
         request[29] = 1
         let push = try Wire.Media(request)

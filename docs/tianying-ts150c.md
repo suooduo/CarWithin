@@ -1,6 +1,6 @@
 # 天鹰 TS150C 实验输出
 
-最新复核见 [1.4.1 自动连接、首帧与锁屏对照表](tianying-ts150c-1.4.1.md)。下文按历次开发阶段保留协议依据和测试记录。
+最新复核见 [1.5.0 JPEG 协商、首帧与实车验证](tianying-ts150c-1.5.0.md)。此前的 [1.4.1 自动连接、首帧与锁屏对照表](tianying-ts150c-1.4.1.md) 和下文按开发阶段保留。
 
 CarWithin 公开 `xmz28/CarWithin` 的 `65c7096` 是本次开发基线。该仓库不包含旧会话提到的本地提交 `c4127a7` 和两份逆向产物。本次从小米应用商店下载到完整 Android APK，直接检查了包内实现。应用清单为 `com.btcl.tianying`、`versionName 4.2.8`、`versionCode 428`，共 453,489,087 字节，所有 ZIP 条目通过 CRC 校验。APK 的 SHA-256 为 `6921f13059eff0c6614a3106faf36e6daf8c17e9afc45462eba8f50154d4cd8b`。[小米应用商店](https://m.app.mi.com/details?id=com.btcl.tianying) · [CarWithin 开发基线](https://github.com/xmz28/CarWithin/tree/65c7096f8605b5b5042aa7e0bbfc79676fad5350)
 
