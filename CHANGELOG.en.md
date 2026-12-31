@@ -4,6 +4,16 @@
 
 For release packages, checksums, and full release assets, see [GitHub Releases](https://github.com/xmz28/CarWithin/releases).
 
+## iOS 1.4.1 (33)
+
+**If you use on-device CarPlay, hold off on upgrading to iOS 27.4. If you have already upgraded, use Compatibility mode with browsers and supported Wi-Fi dashboards while support is pending.**
+
+- Settings now has five groups. Add and select networks in Wi-Fi & Network. CarPlay Screen and Display & Layout have separate controls.
+- For Wi-Fi dashboards on iPhone, open Background & Automation → Vehicle automation to allow automatic locking after video starts or stop projection 5, 10, 30 or 60 seconds after power loss. Restoring power before the deadline cancels the stop.
+- The Stop CarPlay shortcut can run in the background and cancel a pending start.
+- Browser projection tries an alternate HTTP port when port 80 is busy. Use the full address shown in the app.
+- Logs exported from Feedback & Suggestions include the latest projection stage, audio interruptions and output changes. Individual historical logs omit the latest session summary.
+
 ## iOS 1.4.0 (32)
 
 **If you use on-device CarPlay, hold off on upgrading to iOS 27.4.** On-device CarPlay support is pending. On iOS 27.4, browser and supported Wi-Fi dashboard outputs switch to Compatibility mode with the GPS speedometer by default.

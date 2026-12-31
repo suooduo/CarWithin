@@ -2,7 +2,7 @@
 
 [English](README.en.md) · **简体中文** · [官网](https://www.carwithin.top/) · [下载](#下载与安装) · [查车型](#兼容车型与仪表速查) · [快速开始](#快速开始) · [反馈问题](https://github.com/xmz28/CarWithin/issues)
 
-[![Platform: iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](#下载与安装) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3d9966)](#下载与安装) [![Status: released](https://img.shields.io/badge/status-released-brightgreen)](#快速开始) [![iOS 1.4.0](https://img.shields.io/badge/iOS-v1.4.0-3366cc)](https://github.com/xmz28/CarWithin/releases/tag/v1.4.0) [![Android 1.4.1](https://img.shields.io/badge/Android-v1.4.1-278461)](https://github.com/xmz28/CarWithin/releases/tag/android-v1.4.1) [![AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-7357ac)](LICENSE)
+[![Platform: iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](#下载与安装) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3d9966)](#下载与安装) [![Status: released](https://img.shields.io/badge/status-released-brightgreen)](#快速开始) [![iOS 1.4.1](https://img.shields.io/badge/iOS-v1.4.1-3366cc)](https://github.com/xmz28/CarWithin/releases/tag/v1.4.1) [![Android 1.4.1](https://img.shields.io/badge/Android-v1.4.1-278461)](https://github.com/xmz28/CarWithin/releases/tag/android-v1.4.1) [![AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-7357ac)](LICENSE)
 
 **CarWithin 让你在手机上使用车载导航和音乐，也能把画面投到兼容的仪表。** iPhone 可直接运行 CarPlay，还能投到浏览器和无线 CarLife 车机。Android 可接收本机 CarLife 画面，支持触控回传和 Wi-Fi Direct 仪表投屏。
 
@@ -12,7 +12,7 @@
 
 | 平台 | 安装包 | 版本说明 | 源码 |
 | --- | --- | --- | --- |
-| iOS / iPadOS 16+ | [IPA](https://github.com/xmz28/CarWithin/releases/download/v1.4.0/CarWithin-1.4.0-unsigned.ipa) | [1.4.0 (32)](https://github.com/xmz28/CarWithin/releases/tag/v1.4.0) | [tar.gz](https://github.com/xmz28/CarWithin/releases/download/v1.4.0/CarWithin-1.4.0-source.tar.gz) |
+| iOS / iPadOS 16+ | [IPA](https://github.com/xmz28/CarWithin/releases/download/v1.4.1/CarWithin-1.4.1-unsigned.ipa) | [1.4.1 (33)](https://github.com/xmz28/CarWithin/releases/tag/v1.4.1) | [tar.gz](https://github.com/xmz28/CarWithin/releases/download/v1.4.1/CarWithin-1.4.1-source.tar.gz) |
 | Android 8+ | [APK](https://github.com/xmz28/CarWithin/releases/download/android-v1.4.1/CarWithin-Android-1.4.1.apk) | [1.4.1 (16)](https://github.com/xmz28/CarWithin/releases/tag/android-v1.4.1) | [ZIP](https://github.com/xmz28/CarWithin/releases/download/android-v1.4.1/CarWithin-Android-1.4.1-source.zip) |
 
 **iOS** 需自行签名，覆盖安装请沿用原 Bundle ID 和兼容签名。**Android** 需兼容的车联组件，如小米 CarWith 或百度 CarLife+。
@@ -24,7 +24,7 @@
 
 ### iPhone / iPad
 
-- 在发布页 Assets 下载 `CarWithin-1.4.0-unsigned.ipa`，用你的侧载工具签名并安装。**覆盖更新时请沿用原来的 Bundle ID 和兼容的签名配置**，以保留 Wi-Fi 预设与车辆记录。
+- 在发布页 Assets 下载 `CarWithin-1.4.1-unsigned.ipa`，用你的侧载工具签名并安装。**覆盖更新时请沿用原来的 Bundle ID 和兼容的签名配置**，以保留 Wi-Fi 预设与车辆记录。
 - 最低要求 iOS/iPadOS 16.0（arm64）；iOS 16.x 上的本机 CarPlay、声音和后台行为尚未全面实测。CarWithin 使用 iOS 私有接口，系统升级后可能需要重新验证兼容性。
 
 ### Android
@@ -35,13 +35,13 @@
 
 [![Release](https://img.shields.io/github/v/release/xmz28/CarWithin?label=release)](https://github.com/xmz28/CarWithin/releases/latest)
 
-**iOS 1.4.0（32）**
+**iOS 1.4.1（33）**
 
-- 打开 App 时已有可用 Wi-Fi 地址，浏览器投屏可直接启动。检测到切网或重新获取 IP 时仍会等待地址稳定。
-- 浏览器现在可以打开 http://c.local/。短地址默认开启，可自定义名称。旧默认端口 9888 会迁移到 80，自定义端口保留。
-- 在「设置 → 投屏模式」选择兼容模式，显示 GPS 数字仪表或动态测试画面。混合模式（实验）可将 CarPlay 主屏或副屏地图与 GPS 仪表分屏显示。
-- 改善通话和音频中断期间的投屏恢复。在「反馈与建议」一键导出日志或创建邮件草稿，日志包含应用版本、机型和系统版本。
-- 调整首驱 4.3 寸显示区域，新增春风 800NK 标准版 5 寸、三阳哈士奇 150 和巡弋 250 等车型预设。
+- 设置首页按用途分为五组。选择和添加 Wi-Fi 都在「Wi-Fi 与网络」，「主屏与副屏」和「画面与布局」分开设置。
+- iPhone 投屏到 Wi-Fi 仪表时，可在「后台与自动化 → 随车自动化」开启出画后自动锁屏，或设置断电 5、10、30、60 秒后停止投屏。倒计时内恢复供电会取消停止。
+- 快捷指令「停止 CarPlay」可在后台执行，等待连接时也能取消启动。
+- 浏览器投屏遇到 HTTP 80 端口被占用时，会尝试备用端口。请按 App 显示的完整地址访问。
+- 在「反馈与建议」导出日志时，可查看最近一次投屏的阶段、音频中断和输出切换记录。单独分享历史日志时，不再混入其他会话的摘要。
 - [查看版本更新记录](CHANGELOG.md)
 
 </details>
@@ -135,9 +135,9 @@
 | 投到无线 CarLife 车机 | CarLife | 车机出画并可触控 | [其他输出方式](#其他输出方式) |
 | 投到电动车 / 摩托车仪表 | 对应车型档位 | 仪表出画，连接卡片显示正在投屏 | [兼容车型与仪表速查](#兼容车型与仪表速查) |
 
-1. **在 iPhone 上用 CarPlay**：打开 CarWithin，在「Wi-Fi 与网络」保存当前 Wi-Fi 名称与密码（开放网络可勾选无密码；多网络可在「Wi-Fi 预设」一键切换），点「启动 CarPlay」。出画后可直接触控或切换全屏。
+1. **在 iPhone 上用 CarPlay**。打开「设置 → Wi-Fi 与网络」，选择已保存的网络或轻点「添加 Wi-Fi」。输入网络名称和密码，开放网络可勾选无密码。返回后点「启动 CarPlay」。
 2. **用另一台设备浏览器接收**：在「设置 → 当前输出」选「浏览器」，在「输出设置」打开「局域网接收页」。两台设备接入同一 Wi-Fi，启动 CarPlay 后在接收端浏览器访问 App 显示的 HTTP 地址（本机 Safari 也可点「在本机浏览器打开」）。
-3. **后台与锁屏继续运行**：在 iPhone 系统「设置 → 通用 → CarPlay → CarWithin」开启「锁定时允许 CarPlay」。设置首页「后台与画中画」默认在离开 App 时自动开启画中画；也支持通过系统「快捷指令」启停投屏。
+3. **锁屏后继续投屏**。在「设置 → 后台与自动化」打开「锁屏与后台继续运行」。使用本机 CarPlay 时，还需在 iPhone「设置 → 通用 → CarPlay → CarWithin」打开「锁定时允许 CarPlay」。使用 Wi-Fi 仪表时，可在「随车自动化」开启「出画后允许自动锁屏」。出画稳定约 30 至 45 秒后，系统才开始按自动锁定时长计时。持续操作可能延后锁屏。
 
 </details>
 
@@ -170,11 +170,11 @@ iPhone 和接收设备连同一 Wi-Fi。在「当前输出」选择浏览器，�
 | HTTP | 首次连接、排查网络，或浏览器使用 MSE 兼容播放 | `80` |
 | HTTPS | 浏览器支持 WebCodecs，希望获得更低画面延迟 | `9889` |
 
-- 浏览器投屏默认开启局域网短地址。连接同一 Wi-Fi 后打开 `http://c.local/`。可自定义名称，例如 `ride.local`。升级时旧默认端口 9888 会一次性切换至 80 并开启短地址，自定义端口保留，HTTP 端口非 80 时需附上端口，例如 `http://c.local:9888/`。车机不支持 mDNS 时请使用页面显示的 IP 地址。
+- 浏览器投屏默认开启局域网短地址。连接同一 Wi-Fi 后打开 `http://c.local/`。可自定义名称，例如 `ride.local`。升级时旧默认端口 9888 会一次性切换至 80 并开启短地址，自定义端口保留，HTTP 端口非 80 时需附上端口，例如 `http://c.local:9888/`。车机不支持 mDNS 时请使用页面显示的 IP 地址。 若 80 端口被占用，本次会尝试 9888。若 HTTPS 已设为 9888，则尝试 9887。下次启动仍优先尝试 80。HTTPS 在「输出设置」中配置。
 
 - **配置低延迟 HTTPS**：先在**接收设备**打开 HTTP 接收页，点击「配置 HTTPS」，核对 iPhone 日志中的证书指纹后按页面引导安装并信任本地根证书（iOS 描述文件需在「证书信任设置」开启完全信任，Android 安装为 CA 证书）。需要使用 `sslip.io` 或 `DuckDNS` + 外部 P12 证书时，详见 [HTTPS 地址与证书配置](HTTPS-SETUP.md)。
 - **声音输出**：「由 iPhone 输出」（默认）走手机扬声器或已连接的车机／耳机蓝牙；「随画面传输（Wi-Fi）」在设置切换并重启 CarPlay 后由浏览器播放伴音（若被浏览器拦截自动播放，点网页「开启声音」；通话和 Siri 仍留在 iPhone）。
-- **画面与车辆按钮**：默认「跟随车机」按首个连接浏览器窗口自动匹配分辨率；若车机拉伸、黑屏或卡顿，可在「设置 → 画面」改用固定分辨率、30 FPS 和 H.264，也可按输出单独调整「CarPlay 显示区域」边距。在「设置 → 车辆名称与按钮」可自定义主屏车辆图标（全屏时点该图标可退出）。
+- **画面与车辆按钮**：默认「跟随车机」按首个连接浏览器窗口自动匹配分辨率；若车机拉伸、黑屏或卡顿，可在「设置 → 画面与布局」改用固定分辨率、30 FPS 和 H.264，也可按输出单独调整「CarPlay 显示区域」边距。在「设置 → 车辆名称与按钮」可自定义主屏车辆图标（全屏时点该图标可退出）。
 
 </details>
 
@@ -206,7 +206,7 @@ iPhone 和接收设备连同一 Wi-Fi。在「当前输出」选择浏览器，�
 <details>
 <summary>网页打不开或连接后黑屏</summary>
 
-确认 CarPlay 已启动且「局域网接收页」已开启，两台设备同网互访，先试 HTTP 地址；黑屏或卡顿时在「设置 → 画面」改用 H.264、固定较低分辨率和 30 FPS，或更换浏览器（出现硬解码器资源不足时重启浏览器）。
+确认 CarPlay 已启动且「局域网接收页」已开启，两台设备同网互访，先试 HTTP 地址；黑屏或卡顿时在「设置 → 画面与布局」改用 H.264、固定较低分辨率和 30 FPS，或更换浏览器（出现硬解码器资源不足时重启浏览器）。
 
 </details>
 

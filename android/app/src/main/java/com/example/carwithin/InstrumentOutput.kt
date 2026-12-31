@@ -112,7 +112,9 @@ internal enum class InstrumentModel(val title: String, val profile: StreamProfil
         StreamProfile.easyConn(800, 368, 30, 3500000, StreamProfile.Transport.ZONTES_175V_TCP)),
     KOVE_650("凯越 650 ITY H.264（实验）", StreamProfile.kove650()),
     KOVE_450RR_ERYA("凯越 450RR 曼岛Ⅱ Erya JPEG（实验）", StreamProfile.kove450Erya()),
-    KOVE_800X_TRAVEL_2024("凯越 800X 24 款旅行版（实验）", StreamProfile.kove24Travel(), byteCatBLE = true);
+    KOVE_800X_TRAVEL_2024("凯越 800X 24 款旅行版（实验）", StreamProfile.kove24Travel(), byteCatBLE = true),
+    RONG250("荣 250 豪华版（2024 款，实验）",
+        StreamProfile.easyConn(800, 608, 30, 3500000, StreamProfile.Transport.EASYCONN_BLE_TCP));
 
     val isInstrument get() = profile != null
     val isShouqu get() = this == SHOUQU_43 || this == SHOUQU_FIVE || this == SHOUQU_FIVE_JPEG || this == SHOUQU_62
@@ -121,6 +123,9 @@ internal enum class InstrumentModel(val title: String, val profile: StreamProfil
     val thinkerRideKey get() = if (this == KOVE_800X_TRAVEL_2024) "kove24" else "thinkerride"
     val usesThinkerRide get() = profile?.thinkerRide() == true
     val usesEasyConnBle get() = profile?.easyConnBle() == true
+    val easyConnBleKey get() = if (this == RONG250) "rong250_ble" else "easyconn_ble"
+    fun acceptsBleHandshake(cmd: Int) = usesEasyConnBle &&
+        (cmd == EasyConnBleProtocol.CMD_HANDSHAKE_RESP || this == RONG250 && cmd == EasyConnBleProtocol.CMD_HANDSHAKE_REQ)
     val is500rr get() = profile?.zxmoto500rr() == true
     val preferGateway get() = this == VOGE_250RR || profile?.legacyPxc() == true || is500rr || this == GAOKIN_STORR500 || this == VOGE_DS625X_2026
     val usesManualGateway get() = preferGateway || this == HAOJUE_UFR150_VVL ||
@@ -178,7 +183,7 @@ internal enum class InstrumentModel(val title: String, val profile: StreamProfil
             name?.matches(Regex("(?i)(?:DIRECT-)?CFMOTO[-_][A-Za-z0-9-]+")) == true
         BENELLI_TRK, BENELLI_552X_2024, VOGE_DS800X, VOGE_SR150C, ZONTES_150D, ZONTES_368E, ZONTES_368G, ZONTES_703RR, ZONTES_703RR_HEARTBEAT, QJ_SRT550, KOVE_450RR_HP, KOVE_450RR_MAN_ISLAND_1, KOVE_450R_2024 -> false
         ZXMOTO_820R -> name?.matches(Regex("(?i)(?:iteAP|ZXMOTO-[A-Za-z0-9-]+)")) == true
-        HAOJUE_UFR150_VVL, QJ_SAI_600_RS, KOVE_800X_TRAVEL_2023 -> false
+        HAOJUE_UFR150_VVL, QJ_SAI_600_RS, KOVE_800X_TRAVEL_2023, RONG250 -> false
         IMPORTED -> !name.isNullOrBlank()
         KOVE_650, KOVE_450RR_ERYA, KOVE_800X_TRAVEL_2024, ZONTES_175V_2026,
         BROWSER, WUYANG_NWT150_PRO_2025 -> false

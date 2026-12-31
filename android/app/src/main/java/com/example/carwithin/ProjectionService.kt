@@ -372,9 +372,7 @@ class ProjectionService : Service() {
                 showAllP2pDevices = settings.getBoolean("show_all_p2p_devices", false),
                 vehicleLabel = settings.getString("vehicle_label", "").orEmpty(),
                 thinkerRideDevice = savedThinkerRide(initialModel),
-                easyConnBleDevice = settings.getString("easyconn_ble_address", null)?.let { address ->
-                    EasyConnBleLink.Device(address, settings.getString("easyconn_ble_name", "EasyConn") ?: "EasyConn")
-                })
+                easyConnBleDevice = savedEasyConnBle(initialModel))
         }
         vehicleBle = NinebotVehicleBle(this, ::record, ::vehicleNavigationChanged)
         vehicleBle.useSize(state.value.model)
@@ -623,7 +621,8 @@ class ProjectionService : Service() {
         }
         val (canvasW, canvasH) = resolvedCanvasFor(mode, model)
         mutableState.update {
-            it.copy(model = model, imported = imported, thinkerRideDevice = savedThinkerRide(model), diagnostics = ProjectionDiagnostics(), resolutionMode = mode, resolvedCanvasWidth = canvasW, resolvedCanvasHeight = canvasH,
+            it.copy(model = model, imported = imported, thinkerRideDevice = savedThinkerRide(model),
+                easyConnBleDevice = savedEasyConnBle(model), diagnostics = ProjectionDiagnostics(), resolutionMode = mode, resolvedCanvasWidth = canvasW, resolvedCanvasHeight = canvasH,
                 peers = emptyList(), existingPeer = null, hotspot = null, connecting = false, connected = false,
                 lastReplyMs = 0, outputFailure = null, testFinished = false, connection = "仪表未连接", output = "投屏未开始")
         }
@@ -637,6 +636,13 @@ class ProjectionService : Service() {
     internal fun saveEryaPorts(model: InstrumentModel, ports: EryaPorts) {
         if (model == state.value.model && model.profile?.erya() == true && state.value.canChangeModel)
             settings.edit().putString("erya_ports_" + model.name, ports.encode()).apply()
+    }
+
+    private fun savedEasyConnBle(model: InstrumentModel): EasyConnBleLink.Device? {
+        if (!model.usesEasyConnBle) return null
+        val key = model.easyConnBleKey
+        val address = settings.getString(key + "_address", null) ?: return null
+        return EasyConnBleLink.Device(address, settings.getString(key + "_name", null) ?: "EasyConn")
     }
 
     private fun savedThinkerRide(model: InstrumentModel): ThinkerRideBle.Device? {
@@ -668,9 +674,10 @@ class ProjectionService : Service() {
     internal fun connectEasyConnBle(device: EasyConnBleLink.Device) {
         if (!state.value.model.usesEasyConnBle || state.value.connecting || route != null) return
         easyConnBleScanner.stop()
+        val key = state.value.model.easyConnBleKey
         settings.edit()
-            .putString("easyconn_ble_address", device.address)
-            .putString("easyconn_ble_name", device.name)
+            .putString(key + "_address", device.address)
+            .putString(key + "_name", device.name)
             .apply()
         val phoneId = settings.getString("easyconn_ble_phone_id", null)
             ?: java.util.UUID.randomUUID().toString().also { id ->
@@ -680,6 +687,7 @@ class ProjectionService : Service() {
         easyConnBleLink?.close()
         lateinit var link: EasyConnBleLink
         link = EasyConnBleLink(
+            model = state.value.model,
             context = applicationContext,
             device = device,
             phoneId = phoneId,
@@ -1479,6 +1487,8 @@ class ProjectionService : Service() {
         releaseForegroundIfIdle()
     }
 
+    internal fun previewProgress() = source?.previewProgress()
+
     internal fun attachPreview(surface: Surface) {
         previewSurface = surface
         source?.let { session ->
@@ -1825,9 +1835,12 @@ class ProjectionService : Service() {
         private var sps: ByteArray? = null
         private var pps: ByteArray? = null
         @Volatile private var initialized = false
-        private var received = 0L
+        private val previewToken = Any()
+        @Volatile private var received = 0L
+        fun previewProgress() = PreviewProgress(previewToken, received, surfaceDecoder.framesRendered)
         private var lastReceived = 0L
         private var lastRendered = 0L
+        @Volatile
         private var lastRequested = 0L
         private var width = requestedWidth
         private var height = requestedHeight
@@ -1969,7 +1982,10 @@ class ProjectionService : Service() {
         }
 
         fun requestFrame() {
-            if (!link.isClosed) link.requestKeyframe()
+            if (!link.isClosed) {
+                lastRequested = SystemClock.elapsedRealtime()
+                link.requestKeyframe()
+            }
         }
 
         @Synchronized
@@ -2023,7 +2039,7 @@ class ProjectionService : Service() {
             lastRendered = rendered
             android.util.Log.i("CarWithinPreview", description + " · 解码输入丢帧 " + surfaceDecoder.dropped)
             dispatch { mutableState.update { it.copy(source = description, width = actualWidth, height = actualHeight) } }
-            if (surfaceDecoder.needsKeyFrame && now - lastRequested >= 3000) {
+            if (surfaceDecoder.needsKeyFrame && now - lastRequested >= 1000) {
                 lastRequested = now
                 receiver.execute { requestFrame() }
             }
