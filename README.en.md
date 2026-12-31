@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.md) · [Website](https://www.carwithin.top/) · [Download](#download-and-install) · [Check compatibility](#dashboard-compatibility) · [Quick start](#quick-start) · [Report an issue](https://github.com/xmz28/CarWithin/issues)
 
-[![Platform: iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](#download-and-install) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3d9966)](#download-and-install) [![Status: released](https://img.shields.io/badge/status-released-brightgreen)](#quick-start) [![iOS 1.4.1](https://img.shields.io/badge/iOS-v1.4.1-3366cc)](https://github.com/xmz28/CarWithin/releases/tag/v1.4.1) [![Android 1.4.1](https://img.shields.io/badge/Android-v1.4.1-278461)](https://github.com/xmz28/CarWithin/releases/tag/android-v1.4.1) [![AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-7357ac)](LICENSE)
+[![Platform: iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](#download-and-install) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3d9966)](#download-and-install) [![Status: released](https://img.shields.io/badge/status-released-brightgreen)](#quick-start) [![iOS 1.5.0](https://img.shields.io/badge/iOS-v1.5.0-3366cc)](https://github.com/xmz28/CarWithin/releases/tag/v1.5.0) [![Android 1.4.1](https://img.shields.io/badge/Android-v1.4.1-278461)](https://github.com/xmz28/CarWithin/releases/tag/android-v1.4.1) [![AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-7357ac)](LICENSE)
 
 **CarWithin brings navigation and music to your phone or a compatible dashboard.** Run CarPlay on your iPhone, in a browser or on a wireless CarLife head unit. Android receives CarLife on the same phone and supports touch input and Wi-Fi Direct dashboard streaming.
 
@@ -12,7 +12,7 @@
 
 | Platform | Package | Release notes | Source |
 | --- | --- | --- | --- |
-| iOS / iPadOS 16+ | [IPA](https://github.com/xmz28/CarWithin/releases/download/v1.4.1/CarWithin-1.4.1-unsigned.ipa) | [1.4.1 (33)](https://github.com/xmz28/CarWithin/releases/tag/v1.4.1) | [tar.gz](https://github.com/xmz28/CarWithin/releases/download/v1.4.1/CarWithin-1.4.1-source.tar.gz) |
+| iOS / iPadOS 16+ | [IPA](https://github.com/xmz28/CarWithin/releases/download/v1.5.0/CarWithin-1.5.0-unsigned.ipa) | [1.5.0 (34)](https://github.com/xmz28/CarWithin/releases/tag/v1.5.0) | [tar.gz](https://github.com/xmz28/CarWithin/releases/download/v1.5.0/CarWithin-1.5.0-source.tar.gz) |
 | Android 8+ | [APK](https://github.com/xmz28/CarWithin/releases/download/android-v1.4.1/CarWithin-Android-1.4.1.apk) | [1.4.1 (16)](https://github.com/xmz28/CarWithin/releases/tag/android-v1.4.1) | [ZIP](https://github.com/xmz28/CarWithin/releases/download/android-v1.4.1/CarWithin-Android-1.4.1-source.zip) |
 
 **iOS** requires signing. Reuse your bundle ID and compatible signing credentials for upgrades. **Android** needs a compatible provider such as Xiaomi CarWith or Baidu CarLife+.
@@ -24,7 +24,7 @@
 
 ### iPhone / iPad
 
-- Download `CarWithin-1.4.1-unsigned.ipa` under Assets, then sign and install it with your sideloading tool. **When updating, reuse the same bundle ID and a compatible signing setup** so saved Wi-Fi presets and vehicle pairings are preserved.
+- Download `CarWithin-1.5.0-unsigned.ipa` under Assets, then sign and install it with your sideloading tool. **When updating, reuse the same bundle ID and a compatible signing setup** so saved Wi-Fi presets and vehicle pairings are preserved.
 - Requires iOS/iPadOS 16.0+ on arm64. On-device CarPlay, audio, and background behavior are not fully tested on iOS 16.x. CarWithin uses private iOS interfaces, so compatibility may need re-verification after an OS update.
 
 ### Android
@@ -35,13 +35,11 @@
 
 [![Release](https://img.shields.io/github/v/release/xmz28/CarWithin?label=release)](https://github.com/xmz28/CarWithin/releases/latest)
 
-**iOS 1.4.1 (33)**
+**iOS 1.5.0 (34)**
 
-- Settings now has five groups. Add and select networks in Wi-Fi & Network. CarPlay Screen and Display & Layout have separate controls.
-- For Wi-Fi dashboards on iPhone, open Background & Automation → Vehicle automation to allow automatic locking after video starts or stop projection 5, 10, 30 or 60 seconds after power loss. Restoring power before the deadline cancels the stop.
-- The Stop CarPlay shortcut can run in the background and cancel a pending start.
-- Browser projection tries an alternate HTTP port when port 80 is busy. Use the full address shown in the app.
-- Logs exported from Feedback & Suggestions include the latest projection stage, audio interruptions and output changes. Individual historical logs omit the latest session summary.
+- Enable Auto Full Screen on Start in your projection settings to enter full screen on the first frame. This iPhone option is off by default. Reconnecting after you exit will not reopen full screen.
+- Try Extra Large (Experimental) for CarPlay icons. The system and screen aspect ratio determine the final layout.
+- Improved background projection recovery after audio interruptions, reduced unnecessary speaker overrides, and added audio route and recovery diagnostics.
 - [Version history](CHANGELOG.en.md)
 
 </details>

@@ -2,7 +2,7 @@
 
 [English](README.en.md) · **简体中文** · [官网](https://www.carwithin.top/) · [下载](#下载与安装) · [查车型](#兼容车型与仪表速查) · [快速开始](#快速开始) · [反馈问题](https://github.com/xmz28/CarWithin/issues)
 
-[![Platform: iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](#下载与安装) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3d9966)](#下载与安装) [![Status: released](https://img.shields.io/badge/status-released-brightgreen)](#快速开始) [![iOS 1.4.1](https://img.shields.io/badge/iOS-v1.4.1-3366cc)](https://github.com/xmz28/CarWithin/releases/tag/v1.4.1) [![Android 1.4.1](https://img.shields.io/badge/Android-v1.4.1-278461)](https://github.com/xmz28/CarWithin/releases/tag/android-v1.4.1) [![AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-7357ac)](LICENSE)
+[![Platform: iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](#下载与安装) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3d9966)](#下载与安装) [![Status: released](https://img.shields.io/badge/status-released-brightgreen)](#快速开始) [![iOS 1.5.0](https://img.shields.io/badge/iOS-v1.5.0-3366cc)](https://github.com/xmz28/CarWithin/releases/tag/v1.5.0) [![Android 1.4.1](https://img.shields.io/badge/Android-v1.4.1-278461)](https://github.com/xmz28/CarWithin/releases/tag/android-v1.4.1) [![AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-7357ac)](LICENSE)
 
 **CarWithin 让你在手机上使用车载导航和音乐，也能把画面投到兼容的仪表。** iPhone 可直接运行 CarPlay，还能投到浏览器和无线 CarLife 车机。Android 可接收本机 CarLife 画面，支持触控回传和 Wi-Fi Direct 仪表投屏。
 
@@ -12,7 +12,7 @@
 
 | 平台 | 安装包 | 版本说明 | 源码 |
 | --- | --- | --- | --- |
-| iOS / iPadOS 16+ | [IPA](https://github.com/xmz28/CarWithin/releases/download/v1.4.1/CarWithin-1.4.1-unsigned.ipa) | [1.4.1 (33)](https://github.com/xmz28/CarWithin/releases/tag/v1.4.1) | [tar.gz](https://github.com/xmz28/CarWithin/releases/download/v1.4.1/CarWithin-1.4.1-source.tar.gz) |
+| iOS / iPadOS 16+ | [IPA](https://github.com/xmz28/CarWithin/releases/download/v1.5.0/CarWithin-1.5.0-unsigned.ipa) | [1.5.0 (34)](https://github.com/xmz28/CarWithin/releases/tag/v1.5.0) | [tar.gz](https://github.com/xmz28/CarWithin/releases/download/v1.5.0/CarWithin-1.5.0-source.tar.gz) |
 | Android 8+ | [APK](https://github.com/xmz28/CarWithin/releases/download/android-v1.4.1/CarWithin-Android-1.4.1.apk) | [1.4.1 (16)](https://github.com/xmz28/CarWithin/releases/tag/android-v1.4.1) | [ZIP](https://github.com/xmz28/CarWithin/releases/download/android-v1.4.1/CarWithin-Android-1.4.1-source.zip) |
 
 **iOS** 需自行签名，覆盖安装请沿用原 Bundle ID 和兼容签名。**Android** 需兼容的车联组件，如小米 CarWith 或百度 CarLife+。
@@ -24,7 +24,7 @@
 
 ### iPhone / iPad
 
-- 在发布页 Assets 下载 `CarWithin-1.4.1-unsigned.ipa`，用你的侧载工具签名并安装。**覆盖更新时请沿用原来的 Bundle ID 和兼容的签名配置**，以保留 Wi-Fi 预设与车辆记录。
+- 在发布页 Assets 下载 `CarWithin-1.5.0-unsigned.ipa`，用你的侧载工具签名并安装。**覆盖更新时请沿用原来的 Bundle ID 和兼容的签名配置**，以保留 Wi-Fi 预设与车辆记录。
 - 最低要求 iOS/iPadOS 16.0（arm64）；iOS 16.x 上的本机 CarPlay、声音和后台行为尚未全面实测。CarWithin 使用 iOS 私有接口，系统升级后可能需要重新验证兼容性。
 
 ### Android
@@ -35,13 +35,11 @@
 
 [![Release](https://img.shields.io/github/v/release/xmz28/CarWithin?label=release)](https://github.com/xmz28/CarWithin/releases/latest)
 
-**iOS 1.4.1（33）**
+**iOS 1.5.0（34）**
 
-- 设置首页按用途分为五组。选择和添加 Wi-Fi 都在「Wi-Fi 与网络」，「主屏与副屏」和「画面与布局」分开设置。
-- iPhone 投屏到 Wi-Fi 仪表时，可在「后台与自动化 → 随车自动化」开启出画后自动锁屏，或设置断电 5、10、30、60 秒后停止投屏。倒计时内恢复供电会取消停止。
-- 快捷指令「停止 CarPlay」可在后台执行，等待连接时也能取消启动。
-- 浏览器投屏遇到 HTTP 80 端口被占用时，会尝试备用端口。请按 App 显示的完整地址访问。
-- 在「反馈与建议」导出日志时，可查看最近一次投屏的阶段、音频中断和输出切换记录。单独分享历史日志时，不再混入其他会话的摘要。
+- 在「设置 → 投屏与显示」开启「启动后自动全屏」，iPhone 收到首帧后自动进入全屏。默认关闭，退出后本次投屏重连不会再次自动全屏。
+- CarPlay 图标新增「超大（实验）」档位。实际大小与菜单位置由系统和画布比例决定。
+- 改善音频中断结束后的后台投屏恢复，减少切换蓝牙设备时不必要的扬声器切换。诊断日志增加音频路由和恢复记录。
 - [查看版本更新记录](CHANGELOG.md)
 
 </details>

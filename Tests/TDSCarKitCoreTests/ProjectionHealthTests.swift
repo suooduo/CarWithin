@@ -2,6 +2,25 @@ import XCTest
 @testable import TDSCarKitCore
 
 final class ProjectionHealthTests: XCTestCase {
+    func testFullscreenOnceAcrossReconnectAndForeground() {
+        var request = ProjectionFullscreenRequest()
+        func take() -> Bool { request.takeIfReady(foreground: true, unobstructed: true) }
+        request.start(enabled: false, reconnecting: false)
+        XCTAssertFalse(take())
+        request.start(enabled: true, reconnecting: false)
+        XCTAssertFalse(request.takeIfReady(foreground: false, unobstructed: true))
+        request.start(enabled: true, reconnecting: true)
+        XCTAssertTrue(take())
+        request.start(enabled: true, reconnecting: true)
+        XCTAssertFalse(take())
+        request.start(enabled: true, reconnecting: false)
+        request.cancel()
+        XCTAssertFalse(take())
+        request.start(enabled: true, reconnecting: false)
+        XCTAssertFalse(request.takeIfReady(foreground: true, unobstructed: false))
+        XCTAssertFalse(take())
+    }
+
     func testCallAndInterruptionMustBothEnd() {
         for endCallFirst in [false, true] {
             var gate = ProjectionAudioGate()

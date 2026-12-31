@@ -20,6 +20,23 @@ struct ProjectionAudioGate {
     }
 }
 
+/// A reconnect belongs to the same user-initiated projection.
+struct ProjectionFullscreenRequest {
+    private var pending = false
+
+    mutating func start(enabled: Bool, reconnecting: Bool) {
+        if !reconnecting { pending = enabled }
+    }
+
+    mutating func cancel() { pending = false }
+
+    mutating func takeIfReady(foreground: Bool, unobstructed: Bool) -> Bool {
+        guard pending, foreground else { return false }
+        pending = false
+        return unobstructed
+    }
+}
+
 enum LocalProjectionCompatibility {
     case warnBeforeUpgrade, unsupported, unverified
 
