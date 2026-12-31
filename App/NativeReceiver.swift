@@ -559,8 +559,12 @@ final class NativeReceiver {
                         versionCode: source?.versionCode ?? 0, model: source?.model ?? "iPhone",
                         systemVersion: source?.systemVersion ?? ProcessInfo.processInfo.operatingSystemVersionString)
                     if let display = configuration.tianyingAppDisplay {
+                        let run = self.generation
                         self.tianyingTS150C.start(localAddress: configuration.address, targetAddress: address, phone: phone,
-                            appDisplay: display, onState: state, onLog: log, requestKeyframe: keyframe)
+                            appDisplay: display, onState: state, onLog: log, requestKeyframe: keyframe,
+                            onReconnected: { [weak self] local in
+                                self?.watchVideoAfterReconnect(.other, address: local, run: run)
+                            })
                     } else {
                         DispatchQueue.main.async { state("天鹰 TS150C 无法读取手机屏幕尺寸") }
                     }

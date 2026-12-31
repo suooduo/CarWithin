@@ -27,11 +27,11 @@ final class TianyingTS150COutput {
     func start(localAddress: String, targetAddress: String, phone: TianyingTS150CProtocol.Phone,
                appDisplay: TianyingTS150CProtocol.AppDisplay,
                onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
-               requestKeyframe: @escaping () -> Void) {
+               requestKeyframe: @escaping () -> Void, onReconnected: @escaping (String) -> Void = { _ in }) {
         stop()
         let next = Session(localAddress: localAddress, targetAddress: targetAddress, phone: phone,
                            appDisplay: appDisplay, locateInstrument: locateInstrument, loadIdentity: loadIdentity,
-                           onState: onState, onLog: onLog, requestKeyframe: requestKeyframe)
+                           onState: onState, onLog: onLog, requestKeyframe: requestKeyframe, onReconnected: onReconnected)
         session = next
         next.start()
     }
@@ -66,6 +66,7 @@ final class TianyingTS150COutput {
         private let onState: (String) -> Void
         private let onLog: (String) -> Void
         private let requestKeyframe: () -> Void
+        private let onReconnected: (String) -> Void
         private var stopped = false
         private var acceptingFrames = true
         private var connection: TianyingTS150CConnection?
@@ -94,7 +95,7 @@ final class TianyingTS150COutput {
              appDisplay: TianyingTS150CProtocol.AppDisplay,
              locateInstrument: @escaping LocateInstrument, loadIdentity: @escaping () throws -> TailingIdentity,
              onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
-             requestKeyframe: @escaping () -> Void) {
+             requestKeyframe: @escaping () -> Void, onReconnected: @escaping (String) -> Void) {
             self.localAddress = localAddress
             self.targetAddress = targetAddress
             self.phone = phone
@@ -104,6 +105,7 @@ final class TianyingTS150COutput {
             self.onState = onState
             self.onLog = onLog
             self.requestKeyframe = requestKeyframe
+            self.onReconnected = onReconnected
         }
 
         private var active: Bool { lock.withLock { !stopped } }
@@ -205,6 +207,8 @@ final class TianyingTS150COutput {
                     reportedSourceStall = false
                 }
                 log("重连媒体通道已就绪，等待新画面并请求关键帧")
+                guard active else { return }
+                onReconnected(local)
             }
             report("天鹰媒体通道已就绪，等待画面…")
             requestKeyframe()
