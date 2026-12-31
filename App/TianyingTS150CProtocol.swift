@@ -177,6 +177,11 @@ enum TianyingTS150CProtocol {
     }
 
     struct Media: Equatable {
+        enum Codec: UInt32 {
+            case jpeg = 1, h264 = 2
+            var name: String { self == .jpeg ? "JPEG" : "H.264" }
+        }
+        let codec: Codec
         let width: Int
         let height: Int
         let requestedFPS: Int
@@ -196,7 +201,10 @@ enum TianyingTS150CProtocol {
                   (0...60).contains(fps), bitrate <= 16_000_000 else {
                 throw Unsupported.mode("媒体尺寸、帧率或码率超出 CarWithin 支持范围")
             }
-            guard encoder == 2 else { throw Unsupported.mode("仪表请求编码 \(encoder)，当前实验档支持 H.264（2）") }
+            guard let codec = Codec(rawValue: encoder) else {
+                throw Unsupported.mode("仪表请求编码 \(encoder)，当前实验档支持 JPEG（1）和 H.264（2）")
+            }
+            self.codec = codec
             guard data.count > 32 else { throw Unsupported.mode("未收到明文 PXC 媒体身份回显") }
             let index = data.startIndex
             guard data[index + 27] == 0 && data[index + 26] <= 2 else {
@@ -219,7 +227,7 @@ enum TianyingTS150CProtocol {
 
         var reply: Data {
             var data = Data()
-            data.appendLE(UInt32(2))
+            data.appendLE(codec.rawValue)
             data.appendLE(UInt16(width))
             data.appendLE(UInt16(height))
             if extensionFlag != 0 { data.append(extensionFlag) }

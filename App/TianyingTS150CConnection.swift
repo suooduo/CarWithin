@@ -365,7 +365,8 @@ final class TianyingTS150CConnection: @unchecked Sendable {
                     media = configuration
                     condition.broadcast()
                 }
-                log("TCP\(ports.media) 已回应媒体配置 17，\(configuration.width)×\(configuration.height)，H.264，仪表帧率字段 \(configuration.requestedFPS)，码率 \(configuration.bitrate) bit/s")
+                let rate = configuration.codec == .h264 ? "，码率 \(configuration.bitrate) bit/s" : ""
+                log("TCP\(ports.media) 已回应媒体配置 17，\(configuration.width)×\(configuration.height)，\(configuration.codec.name)，仪表帧率字段 \(configuration.requestedFPS)，编码 \(configuration.codec.rawValue)\(rate)")
                 request = try readAuxiliary(socket, allowIdle: true)
                 continue
             case Wire.Auxiliary.version:
@@ -464,13 +465,17 @@ final class TianyingTS150CConnection: @unchecked Sendable {
     }
 
     func sendVideo(_ frame: Data?) throws {
-        let (socket, firstRecord) = try condition.withLock {
+        let (socket, firstRecord, codec) = try condition.withLock {
             try checkLocked()
-            guard let video, started else { throw TailingError.closed }
-            return (video, !projectionConnected)
+            guard let video, started, let media else { throw TailingError.closed }
+            return (video, !projectionConnected, media.codec)
         }
-        let packet = try frame.map { try TailingProtocol.h264($0, includePrefix: false) }
-            ?? Data(repeating: 0, count: 4)
+        let packet = try frame.map { data in
+            switch codec {
+            case .jpeg: return try TailingProtocol.jpeg(data)
+            case .h264: return try TailingProtocol.h264(data, includePrefix: false)
+            }
+        } ?? Data(repeating: 0, count: 4)
         try socket.write(packet)
         // The APK marks projection connected after the first handled video record, including an empty one.
         if firstRecord { condition.withLock { projectionConnected = true } }

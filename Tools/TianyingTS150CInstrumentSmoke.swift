@@ -1,6 +1,7 @@
 import CoreMedia
 import CoreVideo
 import Foundation
+import ImageIO
 
 @main
 enum TianyingTS150CInstrumentSmoke {
@@ -24,6 +25,10 @@ enum TianyingTS150CInstrumentSmoke {
         print("Tianying TS150C: CarPlay AVC decode, resizing, TCP video, first-frame timings, stall recovery and fresh video after reconnect passed")
         try verifyOutputPipeline(probe: probe, ports: ports, identity: identity, requestedFPS: 24)
         print("Tianying TS150C: CarPlay source delayed past 9 seconds, empty push frames and first decodable TCP keyframe passed")
+        for fps: UInt32 in [0, 20] {
+            try verifyOutputPipeline(probe: probe, ports: ports, identity: identity, requestedFPS: fps, jpeg: true)
+        }
+        print("Tianying TS150C: codec 1, TCP pull and push, decoded 640x480 JPEG passed")
     }
 
     private enum Scenario { case probeRejected, timeout, badStatusReply, statusTimeout, peerTimeout, badSignature, encoderFailure, pull, push }
@@ -395,7 +400,7 @@ enum TianyingTS150CInstrumentSmoke {
     }
 
     private static func verifyOutputPipeline(probe: TailingSocket, ports: TianyingTS150CConnection.Ports,
-                                             identity: TailingIdentity, requestedFPS: UInt32) throws {
+                                             identity: TailingIdentity, requestedFPS: UInt32, jpeg: Bool = false) throws {
         let source = VideoFixture()
         try source.prepare(width: 320, height: 240)
         let input = try source.keyframe(width: 320, height: 240, shade: 64)
@@ -413,11 +418,11 @@ enum TianyingTS150CInstrumentSmoke {
         output.requestMirrorProjection()
         if requestedFPS > 0 { output.endMirrorProjection() }
         let (control, reverse, medium, video) = try openPipeline(probe: probe, ports: ports,
-                                                                  identity: identity, requestedFPS: requestedFPS)
+                                                                  identity: identity, requestedFPS: requestedFPS, jpeg: jpeg)
         defer { control.close(); reverse.close(); medium.close() }
         defer { video.close() }
         _ = try logs.waitFor(requestMarker)
-        if requestedFPS > 0 {
+        if requestedFPS > 0 && !jpeg {
             // Keep the original connections alive beyond the old nine-second first-frame timeout.
             // The peer never sends 114 on the push socket.
             let deadline = ProcessInfo.processInfo.systemUptime + TianyingTS150CProtocol.receiveTimeout + 0.5
@@ -435,6 +440,16 @@ enum TianyingTS150CInstrumentSmoke {
         let sourceLog = try logs.waitFor("CarPlay 首帧解码完成")
         precondition(sourceLog.contains("320×240") && sourceLog.contains("解码耗时") && sourceLog.contains(" ms"))
         let first = requestedFPS == 0 ? try pullFrame(video) : try readFirstPushedFrame(video)
+        if jpeg {
+            _ = try logs.waitFor("已发送首个 JPEG 帧")
+            precondition(first.starts(with: [0xff, 0xd8]) && first.suffix(2) == Data([0xff, 0xd9]))
+            guard let source = CGImageSourceCreateWithData(first as CFData, nil),
+                  let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+                preconditionFailure("invalid JPEG")
+            }
+            precondition(image.width == 640 && image.height == 480)
+            return
+        }
         let sendLog = try logs.waitFor("已发送首个 H.264 关键帧")
         precondition(sendLog.contains("媒体就绪后") && sendLog.contains("TCP 写入") && sendLog.contains(" ms"))
         try verifyFrame(first, width: 816, height: 496)
@@ -491,7 +506,7 @@ enum TianyingTS150CInstrumentSmoke {
     }
 
     private static func openPipeline(probe: TailingSocket, ports: TianyingTS150CConnection.Ports,
-                                     identity: TailingIdentity, requestedFPS: UInt32) throws
+                                     identity: TailingIdentity, requestedFPS: UInt32, jpeg: Bool = false) throws
         -> (TailingSocket, TailingSocket, TailingSocket, TailingSocket) {
         let cancelAccept = DispatchWorkItem { probe.close() }
         DispatchQueue.global().asyncAfter(deadline: .now() + 4, execute: cancelAccept)
@@ -519,16 +534,17 @@ enum TianyingTS150CInstrumentSmoke {
         let signature = try exchangeIdentity(control, identity: identity)
 
         var configuration = Data()
-        configuration.appendLE(UInt16(810))
-        configuration.appendLE(UInt16(490))
+        configuration.appendLE(UInt16(jpeg ? 640 : 810))
+        configuration.appendLE(UInt16(jpeg ? 480 : 490))
         configuration.appendLE(requestedFPS)
-        configuration.appendLE(UInt32(2))
+        configuration.appendLE(UInt32(jpeg ? 1 : 2))
         configuration.append(Data(repeating: 0, count: 20))
         configuration.append(signature.base64EncodedData())
         try medium.write(TailingProtocol.auxiliary(16, payload: configuration))
         let reply = try readAuxiliary(medium)
         precondition(reply.command == 17 && reply.payload.count == 8)
-        precondition(reply.payload.uint16LE(4) == 816 && reply.payload.uint16LE(6) == 496)
+        precondition(reply.payload.uint32LE(0) == (jpeg ? 1 : 2))
+        precondition(reply.payload.uint16LE(4) == (jpeg ? 640 : 816) && reply.payload.uint16LE(6) == (jpeg ? 480 : 496))
         try medium.write(TailingProtocol.auxiliary(112))
         let started = try readAuxiliary(medium)
         precondition(started.command == 113)
