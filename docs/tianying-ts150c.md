@@ -1,5 +1,7 @@
 # 天鹰 TS150C 实验输出
 
+最新复核见 [1.4.1 自动连接、首帧与锁屏对照表](tianying-ts150c-1.4.1.md)。下文按历次开发阶段保留协议依据和测试记录。
+
 CarWithin 公开 `xmz28/CarWithin` 的 `65c7096` 是本次开发基线。该仓库不包含旧会话提到的本地提交 `c4127a7` 和两份逆向产物。本次从小米应用商店下载到完整 Android APK，直接检查了包内实现。应用清单为 `com.btcl.tianying`、`versionName 4.2.8`、`versionCode 428`，共 453,489,087 字节，所有 ZIP 条目通过 CRC 校验。APK 的 SHA-256 为 `6921f13059eff0c6614a3106faf36e6daf8c17e9afc45462eba8f50154d4cd8b`。[小米应用商店](https://m.app.mi.com/details?id=com.btcl.tianying) · [CarWithin 开发基线](https://github.com/xmz28/CarWithin/tree/65c7096f8605b5b5042aa7e0bbfc79676fad5350)
 
 实车证据来自此前 TS150C 在 CarWithin 上的失败日志。仪表 `192.168.4.1` 回应 `0x70000011`，随后回连 `10922` 和 `10921`，并发送 PXC 1.0.2 身份及空载荷的 `0x00010450`。这次日志没有出现成功媒体配置、`10920` 视频首帧或仪表出画。Android SDK 静态行为与实车日志一致到这一阶段。APK 中的多个协议分支需要通过原厂成功会话确认实际选路。[此前实车日志](chatgpt-conversation://6b115a7c-c68c-83e8-8469-bb66fb8f6f79)
