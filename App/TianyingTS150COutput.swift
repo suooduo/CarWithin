@@ -87,6 +87,7 @@ final class TianyingTS150COutput {
         private var encoder: H264Encoder?
         private var latest: DecodedFrame?
         private var reportedSourceStall = false
+        private var waitingForResumedPicture = false
         private let canvas = InstrumentVideoCanvas()
 
         init(localAddress: String, targetAddress: String, phone: TianyingTS150CProtocol.Phone,
@@ -127,16 +128,26 @@ final class TianyingTS150COutput {
         private func run(identity: TailingIdentity) throws {
             var reconnect = Wire.Reconnect()
             while active {
+                guard reconnect.canRetry(at: ProcessInfo.processInfo.systemUptime) else {
+                    throw TailingError.timeout("天鹰仪表重连窗口结束，请重新启动投屏")
+                }
                 do {
                     report(reconnect.attempts == 0 ? "正在连接天鹰 TS150C 仪表…" : "正在重新连接天鹰 TS150C…")
-                    try connectAndStream(identity: identity) { reconnect.sentFirstFrame() }
+                    try connectAndStream(identity: identity, resuming: reconnect.hasSentVideo) { reconnect.sentFirstFrame() }
                 } catch {
                     guard active else { return }
                     if error is Wire.Unsupported { throw error }
                     if let channel = error as? TailingError, case .channel(_, let cause) = channel, cause is Wire.Unsupported {
                         throw error
                     }
-                    guard let delay = reconnect.nextDelay() else { throw error }
+                    let cause = (error as? TianyingTS150CConnection.ProbeFailure)?.cause ?? error
+                    let transport = (cause as? TailingError)?.isTransportInterruption == true
+                    guard let delay = reconnect.nextDelay(transportInterrupted: transport, now: ProcessInfo.processInfo.systemUptime) else {
+                        throw error
+                    }
+                    if reconnect.attempts == 1 && reconnect.hasSentVideo && transport {
+                        log("投屏后传输中断，最多等待 180 秒恢复仪表连接")
+                    }
                     log("第 \(reconnect.attempts) 次重连前等待 \(delay) 秒 · \(error.localizedDescription)")
                     report("天鹰仪表断开，正在重连…")
                     let deadline = ProcessInfo.processInfo.systemUptime + delay
@@ -145,7 +156,7 @@ final class TianyingTS150COutput {
             }
         }
 
-        private func connectAndStream(identity: TailingIdentity, onFirstFrame: () -> Void) throws {
+        private func connectAndStream(identity: TailingIdentity, resuming: Bool, onFirstFrame: () -> Void) throws {
             let endpoints = try locateInstrument(localAddress, targetAddress)
             for (index, endpoint) in endpoints.enumerated() {
                 if endpoint.discovered {
@@ -153,7 +164,7 @@ final class TianyingTS150COutput {
                 }
                 do {
                     try connectAndStream(local: endpoint.local, target: endpoint.target, ports: endpoint.ports,
-                                         identity: identity, onFirstFrame: onFirstFrame)
+                                         identity: identity, resuming: resuming, onFirstFrame: onFirstFrame)
                     return
                 } catch let error as TianyingTS150CConnection.ProbeFailure {
                     guard active else { return }
@@ -166,7 +177,7 @@ final class TianyingTS150COutput {
         }
 
         private func connectAndStream(local: String, target: String, ports: TianyingTS150CConnection.Ports,
-                                      identity: TailingIdentity, onFirstFrame: () -> Void) throws {
+                                      identity: TailingIdentity, resuming: Bool, onFirstFrame: () -> Void) throws {
             let attempt = lock.withLock { () -> TianyingTS150CConnection? in
                 guard !stopped else { return nil }
                 let next = TianyingTS150CConnection(localIP: local, targetIP: target, phone: phone,
@@ -185,7 +196,17 @@ final class TianyingTS150COutput {
                 queue.sync { encoder?.invalidate(); encoder = nil }
             }
             let media = try attempt.start()
-            report("天鹰媒体通道已就绪，等待 CarPlay 画面…")
+            if resuming {
+                // A cached image from before the outage must not count as successful recovery.
+                // Keep the live decoder and parameter sets; discard only the stale picture.
+                queue.sync {
+                    latest = nil
+                    waitingForResumedPicture = true
+                    reportedSourceStall = false
+                }
+                log("重连媒体通道已就绪，等待新画面并请求关键帧")
+            }
+            report("天鹰媒体通道已就绪，等待画面…")
             requestKeyframe()
             try stream(attempt, media: media, videoPort: ports.video, onFirstFrame: onFirstFrame)
         }
@@ -287,7 +308,9 @@ final class TianyingTS150COutput {
                         }
                     } else {
                         let elapsed = Wire.milliseconds(since: startedAt, until: decodedAt)
-                        log("CarPlay 首帧解码完成，\(CVPixelBufferGetWidth(image))×\(CVPixelBufferGetHeight(image))，解码耗时 \(elapsed) ms")
+                        let stage = waitingForResumedPicture ? "重连后首帧" : "CarPlay 首帧"
+                        log("\(stage)解码完成，\(CVPixelBufferGetWidth(image))×\(CVPixelBufferGetHeight(image))，解码耗时 \(elapsed) ms")
+                        waitingForResumedPicture = false
                     }
                     reportedSourceStall = false
                     latest = DecodedFrame(image: image, decodedAt: decodedAt)

@@ -4,6 +4,17 @@ CarWithin 公开 `xmz28/CarWithin` 的 `65c7096` 是本次开发基线。该仓�
 
 实车证据来自此前 TS150C 在 CarWithin 上的失败日志。仪表 `192.168.4.1` 回应 `0x70000011`，随后回连 `10922` 和 `10921`，并发送 PXC 1.0.2 身份及空载荷的 `0x00010450`。这次日志没有出现成功媒体配置、`10920` 视频首帧或仪表出画。Android SDK 静态行为与实车日志一致到这一阶段。APK 中的多个协议分支需要通过原厂成功会话确认实际选路。[此前实车日志](chatgpt-conversation://6b115a7c-c68c-83e8-8469-bb66fb8f6f79)
 
+## 1.4.0（32）天鹰 PXC 复核与断线恢复
+
+本轮复核了同一份 4.2.8 APK 和反编译产物。车主反馈这台 TS150C 选「凯越 625X」能出画，锁屏后断开。625X 使用 Yunmo（TCP 8200，JPEG），本档使用 EasyConn/PXC。两条路径需要分别验证。当前证据还不能解释 625X 的锁屏断连，也未证实天鹰 PXC 能在实车上完成出画。
+
+- 原厂的 `ECP_C2P_CLIENT_INFO` 读取 `socketTimeoutPeriodWifi`。`PXCBasePair.startNewReverseControlThread` 创建反向通道时，`ReverseServerCtrlExecuteConnection.getTimeout` 读取当时已知的正整数秒数，乘 1000 设为毫秒。天鹰档在回应 P2C 选通道前记录本次读超时，覆盖状态、镜像通知、空闲探测和心跳。身份晚到时不追改。没有可用值时保留 9 秒。为限制异常等待，本地只接受 1 至 180 秒。这个范围属于 CarWithin 的保护措施。独立的 C2P、媒体、视频和整体握手计时不变。
+- `ReverseServerCtrlExecuteConnection.run` 每处理完队列命令就重置空闲计数。前后台状态或进入镜像通知之后，下一次空闲先发一次可选探测，再发六次心跳，每次空闲等待 2 秒。
+- 首次连接仍按 1.5、3、5 秒最多重试三次。已经发过非空首帧的会话遇到传输中断后，本地采用最长 180 秒的重试启动窗口，第三次之后每 5 秒等待一次，已开始的连接有自己的超时。显式不支持的协议仍停止尝试。重新开流时保留解码器，清除旧图并请求关键帧，首张新图发送成功才重置退避。手动停止会取消重试。
+- 模拟仪表用 1 秒和默认 9 秒两种超时，检查前后台及镜像后的空闲探测、断开视频 TCP 后完整重连、旧画面隔离、新 H.264 关键帧解码。重试窗口通过模拟时间检查。
+
+停车后在「天鹰 → 天鹰 TS150C（实验）」先试前台投屏，确认画面持续变化。单独测试退到主屏、锁屏和退出再进入仪表互联页。记录哪一步停止、断开时是否退回仪表菜单、解锁后是否自行更新。复现后通过「设置 → 反馈与建议 → 一键导出日志」保留从启动到恢复的记录。关注 P2C 读超时、状态应答、媒体开流、首个非空关键帧以及重连后首帧。需要定位 Yunmo 时另外提供一次 625X 档的日志。锁屏专用指令、会话内换通道与特殊鉴权仍待实车证据。
+
 ## 协议对照
 
 | 阶段 | APK 内可定位的实现 | 现有 PXC 与天鹰实验档 |
@@ -14,7 +25,7 @@ CarWithin 公开 `xmz28/CarWithin` 的 `65c7096` 是本次开发基线。该仓�
 | 时间 | `ECP_C2P_QUERY_TIME.process`。`0x00010450` → `0x00010451`，JSON 含 UTC 毫秒 `time`、加当前时区偏移的毫秒 `currentTime`、时区 ID `currentTimeZone`。身份声明 `supportSyncCorrectTime` 后补 `dateTime`。频道 `21312`、`21313` 用 `dd:MM:yyyy HH:mm:ss:SSS`，其余用 `dd.MM.yyyy HH:mm:ss:SSS`。 | 春风标准分支在此前日志把该命令记为未命名。天鹰按实际收到的频道和能力独立应答，应用的时区和当日夏令时偏移参与计算。 |
 | 媒体协商 | `classes3.dex` → `Protocol.ReqBase`、`ReqConfigCapture`、`RlyConfigCapture`、`MediaProjectServerCtrlExecuteThread.processRequest`。8 字节媒体头。`48→49` 版本为 LE `5002,1`，`64→65` 空心跳，`16→17` 采集配置，`96→97` 扩展，`112→113` 开流。采集配置的宽高、帧率、编码、码率偏移为 `0/2/4/8/20`。扩展头为 32 字节，之后可能是 Base64 签名。SDK 普通路径按 16 像素对齐，响应体 8 字节，有非零扩展标志时为 9 字节。媒体应答令牌为 0。 | 使用仪表请求的单屏 H.264（编码字段 `2`）和尺寸、帧率、码率。普通扩展采用 APK 的应答结构，包括视区状态应答。电影模式、实际视区布局、特殊屏形、多显示器或替代编码留待抓包。App 内部预览仍使用现有摩托车通用画布 `1280×720@30`。这是 CarPlay 输入，仪表尺寸完全由媒体请求决定。 |
 | 视频 | `MediaProjectServerDataExecuteThread.receiveFirstCmd`、`runAsNormalMode` 和帧写入方法。普通模式 `wantFps=0` 时每条 `114` 拉一帧，有数据时写 LE32 长度加 H.264，缺帧时写 4 字节零。非零时普通模式按帧率推送。电影和调试路径有额外 8 字节时间戳等变体。 | 天鹰实现两条普通视频路径，首帧要求关键帧。`wantFps=0` 时本机 H.264 默认 25 FPS，码率为 0 时本机用 3 Mbit/s。属于 CarWithin 编码默认值，具体仪表持续收帧、SPS/PPS 及裁切仍待实测。春风继续使用现有逐帧逻辑。 |
-| 心跳、超时和重连 | `PXCBasePair.getHeartBeatFrequency`、`ECP_RECEIVE_HEART_BEAT`、`ReverseServerCtrlExecuteConnection.run`。C2P 收到 `0x70000000` 回 `0x70000001`，P2C 默认空闲 2 秒后发送。反向空闲循环还周期性探测不支持指令的应答。SDK 超时随传输和分支变化。 | 天鹰响应 C2P 和媒体心跳，在 P2C 每 2 秒发心跳。握手总等待 20 秒，初始读包、半包、拉帧模式的首帧等待及 P2C 应答保留 9 秒限制。推帧等待首个图像期间按协商帧率发零长度记录。断线会关闭本次所有监听和数据连接，以 1.5、3、5 秒间隔重试，首个图像发出后重置重试计数。 |
+| 心跳、超时和重连 | `PXCBasePair.getHeartBeatFrequency`、`ECP_RECEIVE_HEART_BEAT`、`ReverseServerCtrlExecuteConnection.run`。C2P 收到 `0x70000000` 回 `0x70000001`，P2C 默认空闲 2 秒后发送。反向空闲循环还周期性探测不支持指令的应答。SDK 超时随传输和分支变化。 | 天鹰响应 C2P 和媒体心跳，在 P2C 每 2 秒发心跳。握手总等待 20 秒，初始读包、半包、拉帧模式的首帧等待及 P2C 默认应答保留 9 秒限制（仪表指定超时见上文）。推帧等待首个图像期间按协商帧率发零长度记录。断线会关闭本次所有监听和数据连接，以 1.5、3、5 秒间隔重试，首个图像发出后重置重试计数。 |
 
 原厂 Flutter 的 `startPXC` 在 `classes6.dex` 进入 `com.btcl.tianying.MainActivity`，调用 `EcManager.startPXC` 和 `DisplayService.startListen`，确认 Java SDK 路径有实际应用入口。APK 还包含 `libEPSDK.so`、`libJNICodec.so`、`libhud_protocol.so` 等原生库。已检查 arm64 库的 JNI 和符号，确认 `libEPSDK.so` 含独立 EasyConn 配置与连接实现，`libJNICodec.so` 含编码器入口。静态存在只能确认 APK 打包了这些路径。当前证据不足以确定原厂 App 在 TS150C 上何时走 Java、原生、TLS 或 MCU 路径，以及实际认证回调、密钥来源、仪表功能位和切镜像指令。应用内部分 SDK 的身份日志含敏感标识，本次报告只记录字段结构。
 
@@ -99,7 +110,7 @@ CarWithin 当前在 iPhone 上启动本机 CarPlay，接收画面并通过 PXC/E
 
 ## 选择与首次实测
 
-1. 从第六轮构建下载 IPA 并用自己的签名方式安装到 iPhone，或在 macOS 用 Xcode 从源码构建和签名。确认本机 CarPlay 能使用有效配件身份启动。[源码构建和身份导入说明](../SOURCE-BUILD.md)
+1. 使用与当前提交对应的 IPA 并用自己的签名方式安装到 iPhone，或在 macOS 用 Xcode 从源码构建和签名。确认本机 CarPlay 能使用有效配件身份启动。[源码构建和身份导入说明](../SOURCE-BUILD.md)
 2. 停车后打开仪表 **手机互联**，用 iPhone 加入仪表 Wi-Fi。退出原厂天鹰机车 App，允许 CarWithin 使用本地网络。
 3. 在 CarWithin 选 **设置 → 当前输出 → 天鹰 → 天鹰 TS150C（实验）**。在 **输出设置** 查看仪表 IP。可留空走发现，已知地址时直接填写。此前那台仪表是 `192.168.4.1`。
 4. 启动本机 CarPlay，保持前台。记录 `0x70000011`、C2P/P2C、身份应答、`0x00010451`、P2C 状态 `0x20020` 及仪表应答、媒体配置、开流和首帧发送。以仪表实际出画并持续刷新作为通过标准。首次成功后，可在投屏能在后台保持时切前后台，再断开及重新加入仪表 Wi-Fi 验证恢复。

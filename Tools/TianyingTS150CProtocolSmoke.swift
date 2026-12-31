@@ -7,10 +7,11 @@ enum TianyingTS150CProtocolSmoke {
     static func main() throws {
         try clock()
         try control()
+        try wifiTimeout()
         try appStatus()
         try media()
         reconnect()
-        print("Tianying TS150C: clock, control, app status, media and retry fixtures passed")
+        print("Tianying TS150C: clock, control, Wi-Fi timeout, app status, media and bounded retry fixtures passed")
     }
 
     private static func clock() throws {
@@ -113,13 +114,39 @@ enum TianyingTS150CProtocolSmoke {
         do { try action(); preconditionFailure("expected rejection") } catch {}
     }
 
+    private static func wifiTimeout() throws {
+        func timeout(_ raw: Any) throws -> TimeInterval? {
+            let payload = try TailingProtocol.json(["HUID": "fixture", "socketTimeoutPeriodWifi": raw])
+            return try Wire.Peer(payload).wifiReplyTimeout
+        }
+        let cases: [(Any, TimeInterval?)] = [(1, 1), (" 15 ", 15), (180, 180), (0, nil), (-1, nil),
+            ("invalid", nil), (NSNull(), nil), (true, nil), (1.5, nil), (181, nil), (Int.max, nil)]
+        for (raw, expected) in cases {
+            let result = try timeout(raw)
+            precondition(result == expected)
+        }
+        let absent = try Wire.Peer(TailingProtocol.json(["HUID": "fixture"]))
+        precondition(absent.wifiReplyTimeout == nil && Wire.receiveTimeout == 9)
+    }
+
     private static func reconnect() {
         var backoff = Wire.Reconnect()
-        precondition(backoff.nextDelay() == 1.5)
-        precondition(backoff.nextDelay() == 3)
-        precondition(backoff.nextDelay() == 5)
-        precondition(backoff.nextDelay() == nil && backoff.attempts == 3)
+        precondition(backoff.nextDelay(transportInterrupted: true, now: 10) == 1.5)
+        precondition(backoff.nextDelay(transportInterrupted: true, now: 10) == 3)
+        precondition(backoff.nextDelay(transportInterrupted: true, now: 10) == 5)
+        precondition(backoff.nextDelay(transportInterrupted: true, now: 10) == nil && backoff.attempts == 3)
         backoff.sentFirstFrame()
-        precondition(backoff.attempts == 0 && backoff.nextDelay() == 1.5)
+        precondition(backoff.attempts == 0 && backoff.nextDelay(transportInterrupted: true, now: 10) == 1.5)
+        precondition(backoff.nextDelay(transportInterrupted: true, now: 12) == 3)
+        precondition(backoff.nextDelay(transportInterrupted: true, now: 15) == 5)
+        precondition(backoff.nextDelay(transportInterrupted: true, now: 30) == 5)
+        precondition(backoff.nextDelay(transportInterrupted: true, now: 185) == nil)
+        precondition(!backoff.canRetry(at: 190))
+        backoff.sentFirstFrame()
+        precondition(backoff.canRetry(at: 220))
+        for delay in [1.5, 3, 5] {
+            precondition(backoff.nextDelay(transportInterrupted: false, now: 220) == delay)
+        }
+        precondition(backoff.nextDelay(transportInterrupted: false, now: 221) == nil)
     }
 }

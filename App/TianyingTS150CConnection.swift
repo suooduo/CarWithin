@@ -126,14 +126,17 @@ final class TianyingTS150CConnection: @unchecked Sendable {
             log("C2P 通道已应答 0x00010001")
         case Wire.Control.p2c:
             guard reserve(socket, in: \.reverse) else { return }
+            // The Android reverse worker snapshots the identity before the P2C selection reply.
+            let configured = condition.withLock { peer?.wifiReplyTimeout }
+            let timeout = configured ?? Wire.receiveTimeout
             try socket.write(Wire.controlReply(to: first))
             condition.withLock {
                 reverseReady = true
                 if mirrorRequested { pendingMirrorEntry = (projectionConnected, peer?.channel) }
                 condition.broadcast()
             }
-            log("P2C 通道已应答 0x00020001")
-            try runReverseChannel(socket)
+            log("P2C 通道已应答 0x00020001，读超时 \(Int(timeout)) 秒（\(configured == nil ? "默认" : "仪表指定")）")
+            try runReverseChannel(socket, timeout: timeout)
             return
         default:
             log(String(format: "丢弃首个控制命令为 0x%08x 的 TCP 连接", first.command))
@@ -219,7 +222,7 @@ final class TianyingTS150CConnection: @unchecked Sendable {
         case idle
     }
 
-    private func runReverseChannel(_ socket: TailingSocket) throws {
+    private func runReverseChannel(_ socket: TailingSocket, timeout: TimeInterval) throws {
         var sentDisplay: Wire.AppDisplay?
         var idleCount = 0
         while true {
@@ -240,22 +243,24 @@ final class TianyingTS150CConnection: @unchecked Sendable {
             switch action {
             case .display(let display):
                 let reply = try notify(display.command, packet: display.packet(), label: "投屏状态",
-                    detail: "，mode=2，手机 \(display.width)×\(display.height)", on: socket)
+                    detail: "，mode=2，手机 \(display.width)×\(display.height)", on: socket, timeout: timeout)
                 condition.withLock { appStatusReply = reply }
                 sentDisplay = display
+                idleCount = 0
                 continue
             case .enterMirror(let alreadyProjecting, let channel):
-                try announceMirrorEntry(alreadyProjecting: alreadyProjecting, channel: channel, on: socket)
+                try announceMirrorEntry(alreadyProjecting: alreadyProjecting, channel: channel, on: socket, timeout: timeout)
+                idleCount = 0
                 continue
             case .idle: break
             }
             if idleCount == 0 {
                 try socket.write(TailingProtocol.control(Wire.Control.idleProbe))
-                try receiveIdleProbeReply(socket)
+                try receiveIdleProbeReply(socket, timeout: timeout)
             } else {
                 try socket.write(TailingProtocol.control(Wire.Control.heartbeat))
-                var response = try readControl(socket)
-                if response.command == Wire.Control.unsupported { response = try readControl(socket) }
+                var response = try readControl(socket, timeout: timeout)
+                if response.command == Wire.Control.unsupported { response = try readControl(socket, timeout: timeout) }
                 guard response.command == Wire.Control.heartbeat + 1 else {
                     throw TailingError.protocolFailure("P2C 心跳未收到 0x70000001")
                 }
@@ -264,29 +269,30 @@ final class TianyingTS150CConnection: @unchecked Sendable {
         }
     }
 
-    private func announceMirrorEntry(alreadyProjecting: Bool, channel: String?, on socket: TailingSocket) throws {
+    private func announceMirrorEntry(alreadyProjecting: Bool, channel: String?, on socket: TailingSocket, timeout: TimeInterval) throws {
         // EcManager.requestMirrorProjection enqueues the page notification in both success paths.
         let payload = try TailingProtocol.json(["page": 101, "status": 1, "type": 2048])
         let status = Wire.Control.pageStatus
         try notify(status, packet: TailingProtocol.control(status, payload: payload), label: "镜像页面状态",
-                   detail: "，page=101，status=1，type=2048", on: socket)
+                   detail: "，page=101，status=1，type=2048", on: socket, timeout: timeout)
         if alreadyProjecting {
             log("P2C 跳过切到镜像前台 0x201d0，进入镜像时视频已在传输")
         } else if let channel, ["5414", "5417", "5418"].contains(channel) {
             log("P2C 跳过切到镜像前台 0x201d0，仪表频道 \(channel)")
         } else {
             let command = Wire.Control.switchFront
-            try notify(command, packet: TailingProtocol.control(command), label: "切到镜像前台", on: socket)
+            try notify(command, packet: TailingProtocol.control(command), label: "切到镜像前台", on: socket, timeout: timeout)
         }
     }
 
     @discardableResult
-    private func notify(_ code: UInt32, packet: Data, label: String, detail: String = "", on socket: TailingSocket) throws -> String {
+    private func notify(_ code: UInt32, packet: Data, label: String, detail: String = "",
+                        on socket: TailingSocket, timeout: TimeInterval) throws -> String {
         let command = String(format: "0x%05x", code)
         try socket.write(packet)
         log("P2C 已发送\(label) \(command)\(detail)")
         let response: TailingProtocol.Control
-        do { response = try readControl(socket) }
+        do { response = try readControl(socket, timeout: timeout) }
         catch TailingError.timeout { throw TailingError.timeout("等待天鹰 P2C \(label) \(command) 应答") }
         let reply = String(format: "0x%05x", response.command)
         let result: String
@@ -300,26 +306,27 @@ final class TianyingTS150CConnection: @unchecked Sendable {
         return reply
     }
 
-    private func receiveIdleProbeReply(_ socket: TailingSocket) throws {
+    private func receiveIdleProbeReply(_ socket: TailingSocket, timeout: TimeInterval) throws {
         var first: Data?
-        do { first = try socket.readExactly(1, timeout: Wire.receiveTimeout) }
+        do { first = try socket.readExactly(1, timeout: timeout) }
         catch TailingError.timeout {
             log("P2C 可选探测未应答，继续心跳")
             return
         }
         // Once a reply starts, a timeout leaves the TCP byte stream out of sync.
         _ = try TailingProtocol.readControl { count in
-            guard let prefix = first else { return try socket.readExactly(count, timeout: Wire.receiveTimeout) }
+            guard let prefix = first else { return try socket.readExactly(count, timeout: timeout) }
             first = nil
-            return prefix + (try socket.readExactly(count - prefix.count, timeout: Wire.receiveTimeout))
+            return prefix + (try socket.readExactly(count - prefix.count, timeout: timeout))
         }
     }
 
-    private func readControl(_ socket: TailingSocket, allowIdle: Bool = false) throws -> TailingProtocol.Control {
+    private func readControl(_ socket: TailingSocket, allowIdle: Bool = false,
+                             timeout: TimeInterval = Wire.receiveTimeout) throws -> TailingProtocol.Control {
         var waitForHeader = allowIdle
         return try TailingProtocol.readControl { count in
             defer { waitForHeader = false }
-            return try socket.readExactly(count, timeout: Wire.receiveTimeout, waitForFirstByte: waitForHeader)
+            return try socket.readExactly(count, timeout: timeout, waitForFirstByte: waitForHeader)
         }
     }
 

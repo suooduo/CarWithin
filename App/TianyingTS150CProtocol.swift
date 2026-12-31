@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 /// Plaintext Carman projection as found in Tianying 4.2.8. The instrument chooses the media settings.
 enum TianyingTS150CProtocol {
@@ -13,16 +14,33 @@ enum TianyingTS150CProtocol {
 
     struct Reconnect {
         private static let delays: [TimeInterval] = [1.5, 3, 5]
+        // Local recovery policy, matching the 3-minute window for other Wi-Fi outputs.
         private(set) var attempts = 0
+        private(set) var hasSentVideo = false
+        private var interruptedAt: TimeInterval?
 
-        mutating func nextDelay() -> TimeInterval? {
-            guard attempts < Self.delays.count else { return nil }
-            let delay = Self.delays[attempts]
+        mutating func nextDelay(transportInterrupted: Bool, now: TimeInterval) -> TimeInterval? {
+            let delay = Self.delays[min(attempts, Self.delays.count - 1)]
+            if hasSentVideo && transportInterrupted {
+                if interruptedAt == nil { interruptedAt = now }
+            } else if attempts >= Self.delays.count {
+                return nil
+            }
+            guard canRetry(at: now + delay) else { return nil }
             attempts += 1
             return delay
         }
 
-        mutating func sentFirstFrame() { attempts = 0 }
+        func canRetry(at now: TimeInterval) -> Bool {
+            guard let interruptedAt else { return true }
+            return now - interruptedAt < 180
+        }
+
+        mutating func sentFirstFrame() {
+            attempts = 0
+            hasSentVideo = true
+            interruptedAt = nil
+        }
     }
 
     struct Phone {
@@ -99,6 +117,20 @@ enum TianyingTS150CProtocol {
         let channel: String?
         let syncCorrectTime: Bool
         let wifiQRCapability: UInt32
+        let wifiReplyTimeout: TimeInterval?
+
+        // ECP_C2P_CLIENT_INFO reads seconds. Do not accept a JSON boolean as 1 second.
+        private static func wifiTimeout(_ raw: Any?) -> TimeInterval? {
+            let seconds: Int?
+            if let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() {
+                seconds = Int(exactly: n.doubleValue)
+            } else if let text = raw as? String {
+                seconds = Int(text.trimmingCharacters(in: .whitespacesAndNewlines))
+            } else { return nil }
+            // Bound untrusted waits to the local recovery window.
+            guard let seconds, (1...180).contains(seconds) else { return nil }
+            return TimeInterval(seconds)
+        }
 
         init(_ payload: Data) throws {
             let object = try TailingProtocol.object(payload)
@@ -106,6 +138,7 @@ enum TianyingTS150CProtocol {
                 throw TailingError.protocolFailure("天鹰仪表身份缺少有效 HUID")
             }
             self.huid = huid
+            wifiReplyTimeout = Self.wifiTimeout(object["socketTimeoutPeriodWifi"])
             channel = object["channel"].map { String(describing: $0) }
             syncCorrectTime = (object["supportSyncCorrectTime"] as? Bool)
                 ?? ((object["supportSyncCorrectTime"] as? String)?.lowercased() == "true")
