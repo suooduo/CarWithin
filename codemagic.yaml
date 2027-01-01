@@ -1,0 +1,72 @@
+workflows:
+  ts150c-unsigned:
+    name: TS150C regressions and unsigned IPA
+    # Manual builds only. No signing, publishing, or repository write access.
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    environment:
+      xcode: "26.6"
+      vars:
+        TDS_BUNDLE_IDENTIFIER: com.hanlinzhou.SameDeviceCarPlayPoC
+    scripts:
+      - name: Check the source and build environment
+        script: |
+          set -euo pipefail
+          git rev-parse HEAD
+          xcodebuild -version
+          if [ -e App/BundledIdentity ]; then
+            echo "Local MFi identities must stay off the build machine." >&2
+            exit 1
+          fi
+          python3 Tools/verify_legacy62.py
+
+      - name: Run TS150C, PXC, motorcycle and Swift core regressions
+        script: |
+          set -euo pipefail
+          failed=0
+          for suite in test_tianying_ts150c test_tailing test_motorcycle test; do
+            echo "Running Tools/$suite.sh"
+            if ! bash "Tools/$suite.sh"; then
+              echo "FAILED Tools/$suite.sh" >&2
+              failed=1
+            fi
+          done
+          exit "$failed"
+
+      - name: Build the unsigned iPhone app and widget
+        script: |
+          set -euo pipefail
+          python3 Tools/generate_project.py
+          xcodebuild -project TDSCarKit.xcodeproj -scheme TDSCarKit \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath "$CM_BUILD_DIR/build/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' build
+
+      - name: Verify arm64 and package the IPA with its SHA-256 checksum
+        script: |
+          set -euo pipefail
+          app="$CM_BUILD_DIR/build/DerivedData/Build/Products/Release-iphoneos/TDSCarKit.app"
+          info="$app/Info.plist"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$info")
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info")
+          build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info")
+          xcrun lipo "$app/$executable" -verify_arch arm64
+          test -f "$app/PlugIns/ProjectionWidget.appex/Info.plist"
+          identities=$(find "$app" \( -iname '*.x963' -o -iname '*.p7b' -o -iname '*.cer' -o -iname '*.p12' -o -iname '*.mobileprovision' \) -print)
+          if [ -n "$identities" ]; then
+            echo "Unexpected identity or provisioning file. Refusing to package." >&2
+            exit 1
+          fi
+          stage="$CM_BUILD_DIR/build/stage"
+          output="$CM_BUILD_DIR/build/ipa"
+          archive="CarWithin-${version}-${build}-TS150C-$(git rev-parse --short=7 HEAD)-unsigned.ipa"
+          mkdir -p "$stage/Payload" "$output"
+          ditto "$app" "$stage/Payload/TDSCarKit.app"
+          cd "$output"
+          ditto -c -k --keepParent "$stage/Payload" "$archive"
+          unzip -tq "$archive"
+          shasum -a 256 "$archive" > "$archive.sha256"
+          shasum -a 256 -c "$archive.sha256"
+    artifacts:
+      - build/ipa/*.ipa
+      - build/ipa/*.ipa.sha256
