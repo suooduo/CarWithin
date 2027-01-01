@@ -325,8 +325,8 @@ final class TianyingTS150COutput {
                         // Retain one immutable pixel buffer. Never hold the decoder
                         // queue while rendering or searching for a JPEG quality.
                         let source = queue.sync { snapshot(first: first) }
-                        encoded = try source.flatMap { try jpeg.encode($0, media: media) }
-                        if encoded != nil {
+                        let jpegFrame = try source.flatMap { try jpeg.encode($0, media: media) }
+                        if jpegFrame != nil {
                             oversizedSince = nil
                         } else if source != nil {
                             let now = ProcessInfo.processInfo.systemUptime
@@ -340,6 +340,7 @@ final class TianyingTS150COutput {
                                 nextBudgetWarning = now + 3
                             }
                         }
+                        encoded = jpegFrame
                     } else {
                         encoded = try queue.sync { try encodeAVC(media: media, first: first) }
                     }
