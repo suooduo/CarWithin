@@ -31,6 +31,8 @@ enum TianyingTS150CInstrumentSmoke {
             try verifyOutputPipeline(probe: probe, ports: ports, identity: identity, requestedFPS: fps, jpeg: true)
         }
         print("Tianying TS150C: codec 1, JPEG byte target, delayed source, TCP pull and push, decoded 640x480 JPEG and full-frame edges passed")
+        try verifyOutputPipeline(probe: probe, ports: ports, identity: identity, requestedFPS: 0, jpeg: true, preload: true)
+        print("Tianying TS150C: ready source before probe, thin lines, second JPEG pull and fresh JPEG after reconnect passed")
     }
 
     private static func verifyConnectionOrder() throws {
@@ -122,7 +124,7 @@ enum TianyingTS150CInstrumentSmoke {
             try keyframe(width: media.width, height: media.height)
         }
 
-        func keyframe(width: Int, height: Int, seconds: Int64 = 0, shade: UInt8 = 0) throws -> Data {
+        func keyframe(width: Int, height: Int, seconds: Int64 = 0, shade: UInt8 = 0, lines: Bool = false) throws -> Data {
             let current = lock.withLock {
                 result = nil
                 return encoder
@@ -137,6 +139,16 @@ enum TianyingTS150CInstrumentSmoke {
             CVPixelBufferLockBaseAddress(image, [])
             CVPixelBufferGetBaseAddress(image)?.initializeMemory(as: UInt8.self, repeating: shade,
                 count: CVPixelBufferGetDataSize(image))
+            if lines, let base = CVPixelBufferGetBaseAddress(image) {
+                // Two-pixel strokes at native resolution, like small labels on a map.
+                for y in 80..<400 {
+                    let row = base.advanced(by: y * CVPixelBufferGetBytesPerRow(image)).assumingMemoryBound(to: UInt32.self)
+                    for x in stride(from: 80, to: 280, by: 8) {
+                        row[x] = 0xff101010
+                        row[x + 1] = 0xff101010
+                    }
+                }
+            }
             CVPixelBufferUnlockBaseAddress(image, [])
             try current.encode(image, presentationTime: CMTime(value: seconds, timescale: 1), forceKeyframe: true)
             current.complete()
@@ -475,15 +487,16 @@ enum TianyingTS150CInstrumentSmoke {
     }
 
     private static func verifyOutputPipeline(probe: TailingSocket, ports: TianyingTS150CConnection.Ports,
-                                             identity: TailingIdentity, requestedFPS: UInt32, jpeg: Bool = false) throws {
+                                             identity: TailingIdentity, requestedFPS: UInt32, jpeg: Bool = false,
+                                             preload: Bool = false) throws {
         let source = VideoFixture()
         let nativeJPEG = jpeg && requestedFPS == 0
         let width = nativeJPEG ? 640 : 320, height = nativeJPEG ? 480 : 240
         try source.prepare(width: width, height: height)
-        let input = try source.keyframe(width: width, height: height, shade: jpeg ? 160 : 64)
+        let input = try source.keyframe(width: width, height: height, shade: jpeg ? 160 : 64, lines: preload)
         let logs = LogFixture()
         let requestMarker = "fixture requested a source keyframe"
-        var missingAddressSamples = nativeJPEG ? 2 : 0
+        var missingAddressSamples = preload ? 2 : 0
         let output = TianyingTS150COutput(locateInstrument: { _, _ in
             if missingAddressSamples > 0 {
                 missingAddressSamples -= 1
@@ -499,12 +512,14 @@ enum TianyingTS150CInstrumentSmoke {
         // The iPhone can finish SETUP, or finish both SETUP and TEARDOWN, before P2C connects.
         output.requestMirrorProjection()
         if requestedFPS > 0 { output.endMirrorProjection() }
+        if preload { output.append(input, codec: .h264, keyframe: true) }
         let (control, reverse, medium, video) = try openPipeline(probe: probe, ports: ports,
                                                                   identity: identity, requestedFPS: requestedFPS, jpeg: jpeg)
         defer { control.close(); reverse.close(); medium.close() }
         defer { video.close() }
         _ = try logs.waitFor(requestMarker)
-        if nativeJPEG {
+        if preload {
+            precondition(logs.messages.contains { $0.contains("已有画面") })
             precondition(logs.messages.filter { $0.contains("暂停探测") }.count == 1)
             precondition(logs.messages.contains { $0.contains("仪表 Wi-Fi 已恢复") })
             precondition(!logs.messages.contains { $0.contains("重连前等待") })
@@ -528,10 +543,12 @@ enum TianyingTS150CInstrumentSmoke {
             if requestedFPS == 0 {
                 try video.write(TailingProtocol.auxiliary(114, payload: Data([0, 1])))
             }
-            _ = try logs.waitFor("等待 JPEG 源画面")
-            Thread.sleep(forTimeInterval: 0.25)
+            if !preload {
+                _ = try logs.waitFor("等待 JPEG 源画面")
+                Thread.sleep(forTimeInterval: 0.25)
+            }
         }
-        output.append(input, codec: .h264, keyframe: true)
+        if !preload { output.append(input, codec: .h264, keyframe: true) }
         let sourceLog = try logs.waitFor("CarPlay 首帧解码完成")
         precondition(sourceLog.contains("\(width)×\(height)") && sourceLog.contains("解码耗时") && sourceLog.contains(" ms"))
         if jpeg {
@@ -540,10 +557,11 @@ enum TianyingTS150CInstrumentSmoke {
             let target = nativeJPEG ? 25_600 : 20_000
             _ = try logs.waitFor("JPEG 目标 \(target) 字节")
             _ = try logs.waitFor("已发送首个 JPEG 帧")
+            _ = try logs.waitFor("基线 JPEG")
             precondition(first.count <= target)
             precondition(first.starts(with: [0xff, 0xd8]) && first.suffix(2) == Data([0xff, 0xd9]))
-            guard let source = CGImageSourceCreateWithData(first as CFData, nil),
-                  let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            guard let jpegSource = CGImageSourceCreateWithData(first as CFData, nil),
+                  let image = CGImageSourceCreateImageAtIndex(jpegSource, 0, nil) else {
                 preconditionFailure("invalid JPEG")
             }
             precondition(image.width == 640 && image.height == 480)
@@ -556,6 +574,10 @@ enum TianyingTS150CInstrumentSmoke {
             }
             gray.draw(image, in: CGRect(x: 0, y: 0, width: 640, height: 480))
             withExtendedLifetime(gray) {
+                if preload {
+                    let row = 240 * gray.bytesPerRow
+                    precondition(Int(pixels[row + 164]) - Int(pixels[row + 160]) > 60, "lost two-pixel stroke")
+                }
                 for y in [4, 240, 475] {
                     for x in [4, 320, 635] {
                         precondition(pixels[y * gray.bytesPerRow + x] > 32, "unexpected black border at \(x),\(y)")
@@ -564,6 +586,25 @@ enum TianyingTS150CInstrumentSmoke {
             }
             let repeated = requestedFPS == 0 ? try pullFrame(video) : try readNonemptyFrame(video)
             precondition(repeated == first)
+            if nativeJPEG { _ = try logs.waitFor("已响应后续拉帧 114") }
+            if preload {
+                precondition(!logs.messages.contains { $0.contains("等待 JPEG 源画面") })
+                video.close()
+                _ = try logs.waitFor("投屏后传输中断")
+                let (c2p, p2c, media, resumed) = try openPipeline(probe: probe, ports: ports, identity: identity,
+                                                                   requestedFPS: 0, jpeg: true)
+                defer { c2p.close(); p2c.close(); media.close(); resumed.close() }
+                _ = try logs.waitFor("重连媒体通道已就绪")
+                try resumed.write(TailingProtocol.auxiliary(114, payload: Data([0, 1])))
+                _ = try logs.waitFor("等待 JPEG 源画面")
+                let fresh = try source.keyframe(width: width, height: height, seconds: 1, shade: 80)
+                output.append(fresh, codec: .h264, keyframe: true)
+                _ = try logs.waitFor("重连后首帧解码完成")
+                let recovered = try readNonemptyFrame(resumed)
+                precondition(recovered != first && recovered.count <= target)
+                let next = try pullFrame(resumed)
+                precondition(next == recovered)
+            }
             return
         }
         let first = requestedFPS == 0 ? try pullFrame(video) : try readFirstPushedFrame(video)

@@ -37,9 +37,12 @@ enum TianyingTS150CProtocol {
             return now - interruptedAt < 180
         }
 
-        mutating func sentFirstFrame() {
-            attempts = 0
+        mutating func sentFirstFrame(awaitingNextPull: Bool = false) {
             hasSentVideo = true
+            // Require a fresh source after a single pull, but only reset the
+            // backoff once the dashboard has continued requesting pictures.
+            guard !awaitingNextPull else { return }
+            attempts = 0
             interruptedAt = nil
         }
     }
@@ -225,25 +228,46 @@ enum TianyingTS150CProtocol {
             self.signature = Data(base64Encoded: encoded) ?? Data()
         }
 
-        // Match compressJpegFitSize: keep the negotiated size, aim for 90–100% of
-        // the target, and use minimum quality if even that exceeds the target.
+        // Exclude the encoder's maximum-quality mode. Use more of the negotiated
+        // budget than the Android 90% early exit, without sending oversized frames.
         func fitJPEG(startingQuality: Int, encode: (Double) -> Data?) -> (data: Data, quality: Int)? {
-            var low = 1, high = 100
+            var low = 1, high = 99
             var quality = min(high, max(low, startingQuality))
             var best: (data: Data, quality: Int)?
             while low <= high {
                 guard let data = encode(Double(quality) / 100), !data.isEmpty else { return nil }
                 if data.count <= jpegByteTarget {
                     best = (data, quality)
-                    if data.count >= jpegByteTarget * 9 / 10 { break }
+                    if data.count * 100 >= jpegByteTarget * 98 { break }
                     low = quality + 1
                 } else {
-                    if quality == 1 { return (data, quality) }
                     high = quality - 1
                 }
                 quality = (low + high) / 2
             }
             return best
+        }
+
+        // Only inspect locally encoded JPEG headers. Skip APP/quantization
+        // segments by length rather than searching metadata for a marker.
+        func baselineSampling(_ data: Data) -> UInt8? {
+            guard data.count <= jpegByteTarget, data.starts(with: [0xff, 0xd8]),
+                  data.suffix(2) == Data([0xff, 0xd9]) else { return nil }
+            var i = data.startIndex + 2
+            func word(_ p: Int) -> Int { Int(data[p]) << 8 | Int(data[p + 1]) }
+            while i + 4 <= data.endIndex, data[i] == 0xff {
+                let marker = data[i + 1]
+                let size = word(i + 2)
+                guard size >= 2, i + 2 + size <= data.endIndex - 2 else { return nil }
+                if marker == 0xc0 {
+                    guard size == 17, data[i + 4] == 8, word(i + 5) == height, word(i + 7) == width,
+                          data[i + 9] == 3 else { return nil }
+                    return data[i + 11]
+                }
+                if marker == 0xda || marker == 0xc2 { return nil }
+                i += 2 + size
+            }
+            return nil
         }
 
         private static func alignedDimension(_ dimension: Int) -> Int {

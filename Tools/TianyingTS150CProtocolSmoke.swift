@@ -92,11 +92,25 @@ enum TianyingTS150CProtocolSmoke {
                 attempts += 1
                 return Data(count: Int((quality * 40_000).rounded()))
             }
-            precondition((18_000...20_000).contains(result?.data.count ?? 0) && attempts <= 8)
+            precondition((19_600...20_000).contains(result?.data.count ?? 0) && attempts <= 8)
         }
         let over = jpeg.fitJPEG(startingQuality: 80) { _ in Data(count: 21_000) }
-        precondition(over?.quality == 1)
+        precondition(over == nil)
+        precondition(jpeg.fitJPEG(startingQuality: 1) { _ in Data(count: 2_000) }?.quality == 99)
         precondition(jpeg.fitJPEG(startingQuality: 40) { _ in nil } == nil)
+        // An APP segment can contain marker-like bytes. Only accept a real
+        // baseline header at the negotiated size (800 x 480 in this fixture).
+        let header = Data([0xff, 0xd8, 0xff, 0xe1, 0, 4, 0xff, 0xc2,
+                           0xff, 0xc0, 0, 17, 8, 1, 224, 3, 32, 3,
+                           1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xff, 0xd9])
+        precondition(jpeg.baselineSampling(header) == 0x22)
+        let corruptions: [(Int, UInt8)] = [(9, 0xc2), (11, 0xff), (12, 12), (16, 33), (28, 0)]
+        for (index, value) in corruptions {
+            var invalid = header
+            invalid[index] = value
+            precondition(jpeg.baselineSampling(invalid) == nil)
+        }
+        for n in 0..<header.count { precondition(jpeg.baselineSampling(header.prefix(n)) == nil) }
 
         request[4] = 24
         request[29] = 1
@@ -158,6 +172,13 @@ enum TianyingTS150CProtocolSmoke {
     }
 
     private static func reconnect() {
+        var oneShot = Wire.Reconnect()
+        oneShot.sentFirstFrame(awaitingNextPull: true)
+        precondition(oneShot.hasSentVideo && oneShot.nextDelay(transportInterrupted: true, now: 12) == 1.5)
+        oneShot.sentFirstFrame(awaitingNextPull: true)
+        precondition(oneShot.attempts == 1 && !oneShot.canRetry(at: 192))
+        oneShot.sentFirstFrame()
+        precondition(oneShot.attempts == 0 && oneShot.canRetry(at: 192))
         var backoff = Wire.Reconnect()
         precondition(backoff.nextDelay(transportInterrupted: true, now: 10) == 1.5)
         precondition(backoff.nextDelay(transportInterrupted: true, now: 10) == 3)
