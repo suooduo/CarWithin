@@ -483,8 +483,13 @@ enum TianyingTS150CInstrumentSmoke {
         let input = try source.keyframe(width: width, height: height, shade: jpeg ? 160 : 64)
         let logs = LogFixture()
         let requestMarker = "fixture requested a source keyframe"
+        var missingAddressSamples = nativeJPEG ? 2 : 0
         let output = TianyingTS150COutput(locateInstrument: { _, _ in
-            .init(local: loopback, gateway: loopback, ports: ports) { preconditionFailure("unexpected mDNS lookup") }
+            if missingAddressSamples > 0 {
+                missingAddressSamples -= 1
+                return nil
+            }
+            return .init(local: loopback, gateway: loopback, ports: ports) { preconditionFailure("unexpected mDNS lookup") }
         }, loadIdentity: { identity })
         output.start(localAddress: loopback, targetAddress: loopback,
             phone: .init(package: "CarWithin.fixture", versionCode: 1, model: "Fixture", systemVersion: "0"),
@@ -499,6 +504,12 @@ enum TianyingTS150CInstrumentSmoke {
         defer { control.close(); reverse.close(); medium.close() }
         defer { video.close() }
         _ = try logs.waitFor(requestMarker)
+        if nativeJPEG {
+            precondition(logs.messages.filter { $0.contains("暂停探测") }.count == 1)
+            precondition(logs.messages.contains { $0.contains("仪表 Wi-Fi 已恢复") })
+            precondition(!logs.messages.contains { $0.contains("重连前等待") })
+            print("Tianying TS150C: IPv4 recovery without consuming probe retries passed")
+        }
         if requestedFPS > 0 && !jpeg {
             // Keep the original connections alive beyond the old nine-second first-frame timeout.
             // The peer never sends 114 on the push socket.

@@ -3,11 +3,11 @@ extension TianyingTS150COutput {
         self.init(locateInstrument: Self.wifiEndpoints)
     }
 
-    private static func wifiEndpoints(configuredLocal: String, configuredTarget: String) throws -> Network {
+    private static func wifiEndpoints(configuredLocal: String, configuredTarget: String) throws -> Network? {
         guard let local = ReceiverConfiguration.wifiIPv4Address(),
               let gateway = PxcConnection.gateway(for: local),
               gateway == PxcConnection.gateway(for: configuredLocal) else {
-            throw TailingError.timeout("等待天鹰仪表 Wi-Fi")
+            return nil
         }
         guard configuredTarget != local else { throw TailingError.protocolFailure("请填写天鹰仪表实际 IP") }
         return Network(local: local, gateway: gateway) {

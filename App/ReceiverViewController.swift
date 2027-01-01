@@ -3250,13 +3250,20 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         modeControl.isEnabled = false
         setEditing(false)
         startButton.setTitle(CWL("取消连接"), for: .normal)
+        let tianying = outputMode == .tianyingTS150C
         statusLabel.text = usesBrowserWiFiStability && localCarPlayAddress != nil
             ? CWL("正在准备投屏…")
             : waitingForVehicle
             ? CWL("正在连接车辆。请在系统设置加入仪表 Wi-Fi。")
             : CWL("正在等待 Wi-Fi 分配 IP 地址…")
         networkStartupTask?.cancel()
-        let gate = WiFiStartup(now: ProcessInfo.processInfo.systemUptime, vehicle: waitingForVehicle)
+        // The instrument can keep its Wi-Fi association while IPv4 is unavailable between sessions.
+        let started = ProcessInfo.processInfo.systemUptime
+        let gate = WiFiStartup(now: started, vehicle: waitingForVehicle || tianying)
+        if tianying {
+            statusLabel.text = "等待天鹰仪表 Wi-Fi 分配 IPv4，地址就绪后自动投屏，无需反复启动。"
+            log("天鹰 TS150C 等待 Wi-Fi IPv4，尚未探测仪表")
+        }
         networkAttempt = gate
         let resuming = restartingAutomatically
         networkStartupTask = Task { [weak self] in
@@ -3276,7 +3283,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     self.setEditing(true)
                     self.startButton.setTitle(CWL("启动本机 CarPlay"), for: .normal)
                     self.restartingAutomatically = resuming
-                    self.log("Wi-Fi 地址已稳定，继续启动")
+                    let waited = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
+                    self.log(tianying ? "天鹰 TS150C Wi-Fi 地址已稳定，等待 \(waited) ms 后继续启动" : "Wi-Fi 地址已稳定，继续启动")
                     self.toggleReceiver()
                     self.restartingAutomatically = false
                     if !self.running, !self.waitingForNetwork { self.endProjectionActivity() }
@@ -3288,6 +3296,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 let hint: String
                 if address != nil {
                     hint = CWL("正在准备投屏…")
+                } else if tianying {
+                    let path = self.wifiPathMonitor.currentPath.status == .satisfied
+                    let reason = linkLocal ? "只有 169.254 本地地址" : (path ? "尚未分配 IPv4" : "尚无可用 IPv4 路径")
+                    hint = "天鹰仪表 Wi-Fi \(reason)，请保持连接，地址就绪后自动投屏。"
                 } else if linkLocal {
                     hint = CWL("Wi-Fi 只有 169.254 本地地址，正在等待分配可用 IP。")
                 } else if self.wifiPathMonitor.currentPath.status == .satisfied {
@@ -3372,6 +3384,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         healthTimer?.invalidate()
         healthTimer = nil
         if let summary = journal.end() { log("本次投屏结束 · " + summary) }
+        if waitingForNetwork, outputMode == .tianyingTS150C { log("天鹰 TS150C 已结束等待 Wi-Fi，未启动投屏") }
         if !preservingProjectionActivity { endProjectionActivity() }
         instrumentFirstVideo = nil
         videoSurface.permitsDisplaySleep = false

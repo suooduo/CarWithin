@@ -50,7 +50,7 @@ final class TianyingTS150COutput {
         }
     }
 
-    typealias LocateInstrument = (_ configuredLocal: String, _ configuredTarget: String) throws -> Network
+    typealias LocateInstrument = (_ configuredLocal: String, _ configuredTarget: String) throws -> Network?
 
     private let locateInstrument: LocateInstrument
     private let loadIdentity: () throws -> TailingIdentity
@@ -169,13 +169,38 @@ final class TianyingTS150COutput {
 
         private func run(identity: TailingIdentity) throws {
             var reconnect = Wire.Reconnect()
+            var waitingSince: TimeInterval?
             while active {
-                guard reconnect.canRetry(at: ProcessInfo.processInfo.systemUptime) else {
+                let now = ProcessInfo.processInfo.systemUptime
+                guard reconnect.canRetry(at: now) else {
                     throw TailingError.timeout("天鹰仪表重连窗口结束，请重新启动投屏")
+                }
+                // Losing an address is not a failed probe. Keep the original recovery
+                // deadline and retry promptly when the instrument subnet returns.
+                guard let network = try locateInstrument(localAddress, targetAddress) else {
+                    if let waitingSince {
+                        if now - waitingSince >= (reconnect.hasSentVideo ? 180 : 60) {
+                            throw TailingError.timeout("等待天鹰仪表 Wi-Fi 地址恢复")
+                        }
+                    } else {
+                        waitingSince = now
+                        report("等待天鹰仪表 Wi-Fi 地址恢复，随后自动重连…")
+                        log("等待仪表 Wi-Fi 恢复到原网段，暂停探测")
+                    }
+                    Thread.sleep(forTimeInterval: 0.5)
+                    continue
+                }
+                if let start = waitingSince {
+                    log("仪表 Wi-Fi 已恢复，等待 \(Wire.milliseconds(since: start, until: now)) ms")
+                    waitingSince = nil
                 }
                 do {
                     report(reconnect.attempts == 0 ? "正在连接天鹰 TS150C 仪表…" : "正在重新连接天鹰 TS150C…")
-                    try connectAndStream(identity: identity, resuming: reconnect.hasSentVideo) { reconnect.sentFirstFrame() }
+                    let resuming = reconnect.hasSentVideo
+                    try network.connect(target: targetAddress, active: { self.active }, log: log) { target, ports, preferred in
+                        try connectAndStream(local: network.local, target: target, ports: ports, preferred: preferred,
+                                             identity: identity, resuming: resuming) { reconnect.sentFirstFrame() }
+                    }
                 } catch {
                     guard active else { return }
                     if error is Wire.Unsupported { throw error }
@@ -195,14 +220,6 @@ final class TianyingTS150COutput {
                     let deadline = ProcessInfo.processInfo.systemUptime + delay
                     while active && ProcessInfo.processInfo.systemUptime < deadline { Thread.sleep(forTimeInterval: 0.05) }
                 }
-            }
-        }
-
-        private func connectAndStream(identity: TailingIdentity, resuming: Bool, onFirstFrame: () -> Void) throws {
-            let network = try locateInstrument(localAddress, targetAddress)
-            try network.connect(target: targetAddress, active: { self.active }, log: log) { target, ports, preferred in
-                try connectAndStream(local: network.local, target: target, ports: ports, preferred: preferred,
-                                     identity: identity, resuming: resuming, onFirstFrame: onFirstFrame)
             }
         }
 
