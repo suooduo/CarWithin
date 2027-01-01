@@ -289,6 +289,8 @@ final class TianyingTS150COutput {
             var sentEmptyPushFrame = false
             let jpeg = media.codec == .jpeg ? JPEGEncoder(sharpen: sharpenJPEG) : nil
             var delivered = 0
+            var oversizedSince: TimeInterval?
+            var nextBudgetWarning = mediaReadyAt
             var nextReport = mediaReadyAt + 3
             while active {
                 try attempt.checkHealth()
@@ -323,7 +325,21 @@ final class TianyingTS150COutput {
                         // Retain one immutable pixel buffer. Never hold the decoder
                         // queue while rendering or searching for a JPEG quality.
                         let source = queue.sync { snapshot(first: first) }
-                        encoded = try source.map { try jpeg.encode($0, media: media) }
+                        encoded = try source.flatMap { try jpeg.encode($0, media: media) }
+                        if encoded != nil {
+                            oversizedSince = nil
+                        } else if source != nil {
+                            let now = ProcessInfo.processInfo.systemUptime
+                            if let oversizedSince, now - oversizedSince >= Wire.jpegWait {
+                                throw TailingError.protocolFailure("天鹰 JPEG 持续超过 \(media.jpegByteTarget) 字节")
+                            }
+                            if oversizedSince == nil { oversizedSince = now }
+                            if now >= nextBudgetWarning {
+                                log("JPEG 超限，跳过本张，累计 \(jpeg.skipped) 张，请求新关键帧")
+                                requestKeyframe()
+                                nextBudgetWarning = now + 3
+                            }
+                        }
                     } else {
                         encoded = try queue.sync { try encodeAVC(media: media, first: first) }
                     }
@@ -452,9 +468,13 @@ final class TianyingTS150COutput {
         private final class JPEGEncoder {
             private let canvas = InstrumentVideoCanvas()
             private let context = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
-            private let color = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+            private let color = CGColorSpace(name: CGColorSpace.sRGB)
             private let sharpen: Bool
             private var cached: (frame: Data, decodedAt: TimeInterval)?
+            private var skippedAt: TimeInterval?
+            private var previousSampling: [UInt8]?
+            private var samplingChanges = 0
+            private(set) var skipped = 0
             private(set) var quality = 85
             private(set) var format = ""
             private(set) var updated = 0
@@ -474,23 +494,45 @@ final class TianyingTS150COutput {
                 return canvas.fittedCanvas(image, in: bounds)
             }
 
-            func encode(_ source: DecodedFrame, media: Wire.Media) throws -> (frame: Data, decodedAt: TimeInterval) {
+            func encode(_ source: DecodedFrame, media: Wire.Media) throws -> (frame: Data, decodedAt: TimeInterval)? {
                 if let cached, cached.decodedAt == source.decodedAt { return cached }
-                return try autoreleasepool {
+                if skippedAt == source.decodedAt { return nil }
+                return try autoreleasepool { () throws -> (frame: Data, decodedAt: TimeInterval)? in
                     let bounds = CGRect(x: 0, y: 0, width: media.width, height: media.height)
-                    var picture = fitted(source.image, in: bounds)
+                    let picture = fitted(source.image, in: bounds)
+                    func pack(_ input: CIImage) throws -> (data: Data, quality: Int)? {
+                        guard let color, let image = context.createCGImage(input, from: bounds, format: .RGBA8, colorSpace: color) else {
+                            throw TailingError.protocolFailure("天鹰 JPEG 渲染失败")
+                        }
+                        return try media.fitJPEG(startingQuality: quality) { q in
+                            guard let data = Self.compress(image, quality: q) else {
+                                throw TailingError.protocolFailure("天鹰 JPEG 编码失败")
+                            }
+                            return Wire.Media.compactSRGBJPEG(data)
+                        }
+                    }
+                    var candidate: (data: Data, quality: Int)?
                     if sharpen {
-                        picture = picture.clampedToExtent()
+                        let filtered = picture.clampedToExtent()
                             .applyingFilter("CISharpenLuminance", parameters: ["inputSharpness": 0.15])
                             .cropped(to: bounds)
+                        candidate = try pack(filtered)
                     }
-                    guard let image = context.createCGImage(picture, from: bounds, format: .RGBA8, colorSpace: color),
-                          let jpeg = media.fitJPEG(startingQuality: quality, encode: { Self.compress(image, quality: $0) }),
-                          let sampling = media.baselineSampling(jpeg.data) else {
-                        throw TailingError.protocolFailure("天鹰 JPEG 编码失败，请检查协商尺寸和字节上限")
+                    if candidate == nil { candidate = try pack(picture) }
+                    guard let jpeg = candidate else {
+                        skippedAt = source.decodedAt
+                        skipped += 1
+                        return nil
                     }
+                    guard let sampling = media.baselineSampling(jpeg.data) else {
+                        throw TailingError.protocolFailure("天鹰 JPEG 格式或尺寸不符合协商结果")
+                    }
+                    skippedAt = nil
+                    if let previousSampling, previousSampling != sampling { samplingChanges += 1 }
+                    previousSampling = sampling
                     quality = jpeg.quality
-                    format = "基线 JPEG，亮度采样 \(sampling >> 4)×\(sampling & 15)"
+                    let factors = sampling.map { "\($0 >> 4)×\($0 & 15)" }.joined(separator: "/")
+                    format = "基线 JPEG，采样 \(factors)，采样变化 \(samplingChanges) 次，超限 \(skipped) 张"
                     updated += 1
                     cached = (jpeg.data, source.decodedAt)
                     return (jpeg.data, source.decodedAt)
@@ -503,6 +545,7 @@ final class TianyingTS150COutput {
                           let dest = CGImageDestinationCreateWithData(buffer, "public.jpeg" as CFString, 1, nil) else { return nil }
                     let options: [CFString: Any] = [
                         kCGImageDestinationLossyCompressionQuality: quality,
+                        kCGImageDestinationEmbedThumbnail: false,
                         kCGImagePropertyJFIFDictionary: [kCGImagePropertyJFIFIsProgressive: false]
                     ]
                     CGImageDestinationAddImage(dest, image, options as CFDictionary)

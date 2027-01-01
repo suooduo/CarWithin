@@ -109,14 +109,21 @@ enum TianyingTS150CProtocolSmoke {
         jpegRequest[29] = 1
         let jpeg = try Wire.Media(jpegRequest)
         precondition(jpeg.jpegByteTarget == 20_000 && jpeg.reply == fallback.reply + Data([1]))
-        for start in [1, 80, 100] {
+        for start in 1...100 {
             var attempts = 0
             let result = jpeg.fitJPEG(startingQuality: start) { quality in
                 attempts += 1
                 return Data(count: Int((quality * 40_000).rounded()))
             }
-            precondition((19_600...20_000).contains(result?.data.count ?? 0) && attempts <= 8)
+            precondition((19_600...20_000).contains(result?.data.count ?? 0) && attempts <= 9)
         }
+        var tried = [Int]()
+        let steady = jpeg.fitJPEG(startingQuality: 50) { quality in
+            let q = Int((quality * 100).rounded())
+            tried.append(q)
+            return Data(count: q <= 50 ? 19_200 : 21_000)
+        }
+        precondition(steady?.quality == 50 && tried == [50, 51])
         let over = jpeg.fitJPEG(startingQuality: 80) { _ in Data(count: 21_000) }
         precondition(over == nil)
         precondition(jpeg.fitJPEG(startingQuality: 1) { _ in Data(count: 2_000) }?.quality == 99)
@@ -126,8 +133,22 @@ enum TianyingTS150CProtocolSmoke {
         let header = Data([0xff, 0xd8, 0xff, 0xe1, 0, 4, 0xff, 0xc2,
                            0xff, 0xc0, 0, 17, 8, 1, 224, 3, 32, 3,
                            1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xff, 0xd9])
-        precondition(jpeg.baselineSampling(header) == 0x22)
-        let corruptions: [(Int, UInt8)] = [(9, 0xc2), (11, 0xff), (12, 12), (16, 33), (28, 0)]
+        precondition(jpeg.baselineSampling(header) == [0x22, 0x11, 0x11])
+        let prefix = Data([0xff, 0xd8, 0xff, 0xe0, 0, 4, 0xaa, 0xbb])
+        var metadata = Data([0xff, 0xe1, 0, 8])
+        metadata.append(Data("Exif\0\0".utf8))
+        metadata.append(contentsOf: [0xff, 0xe2, 0, 14])
+        metadata.append(Data("ICC_PROFILE\0".utf8))
+        let clean = prefix + header.dropFirst(2)
+        let withMetadata = prefix + metadata + header.dropFirst(2)
+        precondition(Wire.Media.compactSRGBJPEG(withMetadata) == clean)
+        precondition(Wire.Media.compactSRGBJPEG((Data([7]) + withMetadata).dropFirst()) == clean)
+        precondition(Wire.Media.compactSRGBJPEG(clean) == clean)
+        var malformed = withMetadata
+        malformed[prefix.count + 10 + 2] = 0xff
+        precondition(Wire.Media.compactSRGBJPEG(malformed) == malformed)
+        let corruptions: [(Int, UInt8)] = [(9, 0xc2), (11, 0xff), (12, 12), (16, 33),
+                                           (19, 0), (22, 0x51), (25, 0x10), (28, 0)]
         for (index, value) in corruptions {
             var invalid = header
             invalid[index] = value

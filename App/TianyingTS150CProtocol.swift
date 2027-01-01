@@ -230,12 +230,13 @@ enum TianyingTS150CProtocol {
 
         // Exclude the encoder's maximum-quality mode. Use more of the negotiated
         // budget than the Android 90% early exit, without sending oversized frames.
-        func fitJPEG(startingQuality: Int, encode: (Double) -> Data?) -> (data: Data, quality: Int)? {
+        func fitJPEG(startingQuality: Int, encode: (Double) throws -> Data?) rethrows -> (data: Data, quality: Int)? {
             var low = 1, high = 99
             var quality = min(high, max(low, startingQuality))
             var best: (data: Data, quality: Int)?
+            var first = true
             while low <= high {
-                guard let data = encode(Double(quality) / 100), !data.isEmpty else { return nil }
+                guard let data = try encode(Double(quality) / 100), !data.isEmpty else { return nil }
                 if data.count <= jpegByteTarget {
                     best = (data, quality)
                     if data.count * 100 >= jpegByteTarget * 98 { break }
@@ -243,14 +244,41 @@ enum TianyingTS150CProtocol {
                 } else {
                     high = quality - 1
                 }
-                quality = (low + high) / 2
+                // Moving maps often keep the same best quality for several frames.
+                // Try its neighbour before searching the full remaining interval.
+                quality = first ? (best == nil ? high : low) : (low + high) / 2
+                first = false
             }
             return best
         }
 
+        // Only for upright sRGB images just rendered by this app. Do not pass
+        // through an ICC profile or EXIF thumbnail on every dashboard frame.
+        static func compactSRGBJPEG(_ data: Data) -> Data {
+            guard data.starts(with: [0xff, 0xd8]), data.suffix(2) == Data([0xff, 0xd9]) else { return data }
+            var i = data.startIndex + 2
+            var keep = data.startIndex
+            var result = Data()
+            while i + 4 <= data.endIndex, data[i] == 0xff, (0xe0...0xef).contains(data[i + 1]) {
+                let size = Int(data[i + 2]) << 8 | Int(data[i + 3])
+                let end = i + 2 + size
+                guard size >= 2, end <= data.endIndex - 2 else { return data }
+                let payload = data[(i + 4)..<end]
+                if (data[i + 1] == 0xe1 && payload.starts(with: "Exif\0\0".utf8)) ||
+                   (data[i + 1] == 0xe2 && payload.starts(with: "ICC_PROFILE\0".utf8)) {
+                    result.append(data[keep..<i])
+                    keep = end
+                }
+                i = end
+            }
+            guard keep != data.startIndex else { return data }
+            result.append(data[keep...])
+            return result
+        }
+
         // Only inspect locally encoded JPEG headers. Skip APP/quantization
         // segments by length rather than searching metadata for a marker.
-        func baselineSampling(_ data: Data) -> UInt8? {
+        func baselineSampling(_ data: Data) -> [UInt8]? {
             guard data.count <= jpegByteTarget, data.starts(with: [0xff, 0xd8]),
                   data.suffix(2) == Data([0xff, 0xd9]) else { return nil }
             var i = data.startIndex + 2
@@ -262,7 +290,11 @@ enum TianyingTS150CProtocol {
                 if marker == 0xc0 {
                     guard size == 17, data[i + 4] == 8, word(i + 5) == height, word(i + 7) == width,
                           data[i + 9] == 3 else { return nil }
-                    return data[i + 11]
+                    let components = [data[i + 11], data[i + 14], data[i + 17]]
+                    guard components.allSatisfy({ (1...4).contains($0 >> 4) && (1...4).contains($0 & 15) }) else {
+                        return nil
+                    }
+                    return components
                 }
                 if marker == 0xda || marker == 0xc2 { return nil }
                 i += 2 + size

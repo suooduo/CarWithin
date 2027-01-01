@@ -495,7 +495,7 @@ enum TianyingTS150CInstrumentSmoke {
         let width = preload ? 1280 : (nativeJPEG ? 640 : 320)
         let height = preload ? 960 : (nativeJPEG ? 480 : 240)
         try source.prepare(width: width, height: height)
-        let input = try source.keyframe(width: width, height: height, shade: jpeg ? 160 : 64, lines: preload)
+        let input = try source.keyframe(width: width, height: height, shade: jpeg ? 160 : 64, lines: nativeJPEG)
         let logs = LogFixture()
         let requestMarker = "fixture requested a source keyframe"
         var missingAddressSamples = preload ? 2 : 0
@@ -562,6 +562,7 @@ enum TianyingTS150CInstrumentSmoke {
             _ = try logs.waitFor("已发送首个 JPEG 帧")
             _ = try logs.waitFor("基线 JPEG")
             precondition(first.count <= target)
+            precondition(first == TianyingTS150CProtocol.Media.compactSRGBJPEG(first))
             precondition(first.starts(with: [0xff, 0xd8]) && first.suffix(2) == Data([0xff, 0xd9]))
             guard let jpegSource = CGImageSourceCreateWithData(first as CFData, nil),
                   let image = CGImageSourceCreateImageAtIndex(jpegSource, 0, nil) else {
@@ -577,7 +578,7 @@ enum TianyingTS150CInstrumentSmoke {
             }
             gray.draw(image, in: CGRect(x: 0, y: 0, width: 640, height: 480))
             withExtendedLifetime(gray) {
-                if preload {
+                if nativeJPEG {
                     let row = 240 * gray.bytesPerRow
                     precondition(Int(pixels[row + 164]) - Int(pixels[row + 160]) > 60, "lost two-pixel stroke")
                 }

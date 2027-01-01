@@ -1832,6 +1832,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                      doubleSource: tianyingSource.selectedSegmentIndex == 1,
                                      sharpenJPEG: tianyingSharpen.isOn)
     }
+    private var activeTianyingDisplay: TianyingTS150CDisplay {
+        // The hybrid dashboard uses minimum strip widths in source pixels.
+        // Keep its geometry and the standalone dashboard at native size.
+        var settings = tianyingDisplay
+        if projectionStyle != .carPlay { settings.doubleSource = false }
+        return settings
+    }
     @objc private func tianyingDisplayChanged() {
         guard !running, outputMode == .tianyingTS150C else { return }
         tianyingDisplay.save()
@@ -1906,7 +1913,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         if let profile = outputMode.motorcycleProfile {
             if profile == .tianyingTS150C {
-                let settings = tianyingDisplay
+                let settings = activeTianyingDisplay
                 return DisplayPlan(width: profile.width * settings.scale, height: profile.height * settings.scale,
                                    fps: profile.fps, codec: .h264, iconWidthMM: settings.iconWidthMM)
             }
@@ -2384,7 +2391,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         #endif
         config.viewArea = DisplayViewArea.load(output: outputMode.rawValue, instrument: motoplaySettingsKey)
         if outputMode == .tianyingTS150C {
-            let settings = tianyingDisplay
+            let settings = activeTianyingDisplay
             let profile = MotorcycleProfile.tianyingTS150C
             config.viewArea = settings.sourceArea(config.viewArea, width: profile.width, height: profile.height)
             config.tianyingSharpenJPEG = settings.sharpenJPEG
@@ -5080,7 +5087,7 @@ extension ReceiverViewController {
                     return [
                         SettingsSection(profile.title, footer: motorcycleInstructions(profile), [.info(CWL("仪表画面"), profile.detail)]),
                         viewAreaSection(),
-                        SettingsSection("天鹰画面", footer: "建议先用大图标和原生画面。精细模式在手机上渲染后缩至仪表尺寸，会增加耗电。若文字边缘有白边，请关闭锐化。", [
+                        SettingsSection("天鹰画面", footer: "建议先用大图标和原生画面。精细模式仅用于纯 CarPlay，手机缩图会增加耗电。混合与兼容模式始终使用原生尺寸。若文字边缘有白边，请关闭锐化。", [
                             .control("CarPlay 图标大小", icon: ("square.grid.2x2.fill", .systemPurple), tianyingIconSize),
                             .control("源画面", icon: ("rectangle.inset.filled", .systemBlue), tianyingSource),
                             .control("JPEG 轻度锐化", icon: ("circle.lefthalf.filled", .systemTeal), tianyingSharpen)
