@@ -184,6 +184,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 0 = follow the head unit's screen, 1 = the fixed resolution.
     private let sizeModeControl = ChoiceMenu(items: [CWL("跟随车机"), CWL("固定尺寸")])
     private let koveIconSizeControl = ChoiceMenu(items: ReceiverConfiguration.iconSizes.map { "\($0.title)（\($0.widthMM) mm）" })
+    private let tianyingIconSize = ChoiceMenu(items: ReceiverConfiguration.iconSizes.map { "\($0.title)（\($0.widthMM) mm）" })
+    private let tianyingSource = ChoiceMenu(items: ["原生 640×480", "精细 1280×960（实验）"])
+    private let tianyingSharpen = UISwitch()
     private let iconSizeControl = ChoiceMenu(items: ReceiverConfiguration.iconSizes.map { "\($0.title)（\($0.widthMM) mm）" })
     private let autoRestartSwitch = UISwitch()
     private let performanceControl = ChoiceMenu(items: BrowserPerformance.allCases.map(\.title))
@@ -1822,6 +1825,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let index = koveIconSizeControl.selectedSegmentIndex
         return sizes.indices.contains(index) ? sizes[index].widthMM : Kove800XProfile.largeIconWidthMM
     }
+    private var tianyingDisplay: TianyingTS150CDisplay {
+        let sizes = ReceiverConfiguration.iconSizes
+        let index = tianyingIconSize.selectedSegmentIndex
+        return TianyingTS150CDisplay(iconWidthMM: sizes.indices.contains(index) ? sizes[index].widthMM : 125,
+                                     doubleSource: tianyingSource.selectedSegmentIndex == 1,
+                                     sharpenJPEG: tianyingSharpen.isOn)
+    }
+    @objc private func tianyingDisplayChanged() {
+        guard !running, outputMode == .tianyingTS150C else { return }
+        tianyingDisplay.save()
+        updateVideoAspect()
+        reloadVisibleSettings()
+    }
     @objc private func automaticFullscreenChanged() {
         UserDefaults.standard.set(automaticFullscreenSwitch.isOn, forKey: "automaticPhoneFullscreen")
         if !automaticFullscreenSwitch.isOn { fullscreenRequest.cancel() }
@@ -1889,6 +1905,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return DisplayPlan(width: 1600, height: 700, fps: 30, codec: .h264, iconWidthMM: icon)
         }
         if let profile = outputMode.motorcycleProfile {
+            if profile == .tianyingTS150C {
+                let settings = tianyingDisplay
+                return DisplayPlan(width: profile.width * settings.scale, height: profile.height * settings.scale,
+                                   fps: profile.fps, codec: .h264, iconWidthMM: settings.iconWidthMM)
+            }
             let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
             let learned = profile.motoplaySourceCanvas(ssid: ssidField.text ?? "")
             let width = learned?.width ?? profile.width, height = learned?.height ?? profile.height
@@ -2362,6 +2383,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         #endif
         config.viewArea = DisplayViewArea.load(output: outputMode.rawValue, instrument: motoplaySettingsKey)
+        if outputMode == .tianyingTS150C {
+            let settings = tianyingDisplay
+            let profile = MotorcycleProfile.tianyingTS150C
+            config.viewArea = settings.sourceArea(config.viewArea, width: profile.width, height: profile.height)
+            config.tianyingSharpenJPEG = settings.sharpenJPEG
+            log("天鹰 TS150C 源画面 \(config.width)×\(config.height)，布局宽度 \(config.widthPhysicalMM) mm，轻度锐化 \(settings.sharpenJPEG ? "开" : "关")")
+        }
         config.browserPerformance = selectedPerformance
         config.showTouches = showTouchesSwitch.isOn
         config.instrumentTouchEnabled = supportsInstrumentTouch && instrumentTouchSwitch.isOn && !browserMapSwitch.isOn
@@ -3640,6 +3668,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         frameRateControl.isEnabled = value
         codecControl.isEnabled = value
         [sizeModeControl, iconSizeControl, koveIconSizeControl, performanceControl].forEach { $0.isEnabled = value }
+        tianyingIconSize.isEnabled = value
+        tianyingSource.isEnabled = value
+        tianyingSharpen.isEnabled = value
         [autoRestartSwitch, showTouchesSwitch, instrumentTouchSwitch, carButtonSwitch].forEach { $0.isEnabled = value }
         driveControl.isEnabled = value
         bluetoothSetupSwitch.isEnabled = value
@@ -4165,6 +4196,12 @@ extension ReceiverViewController {
         let koveWidth = defaults.object(forKey: "kove24.iconWidthMM") as? Int ?? Kove800XProfile.largeIconWidthMM
         koveIconSizeControl.selectedSegmentIndex = ReceiverConfiguration.iconSizes.firstIndex { $0.widthMM == koveWidth } ?? 0
         koveIconSizeControl.addTarget(self, action: #selector(koveIconChanged), for: .valueChanged)
+        let tianying = TianyingTS150CDisplay.load(from: defaults)
+        tianyingIconSize.selectedSegmentIndex = ReceiverConfiguration.iconSizes.firstIndex { $0.widthMM == tianying.iconWidthMM } ?? 0
+        tianyingSource.selectedSegmentIndex = tianying.doubleSource ? 1 : 0
+        tianyingSharpen.isOn = tianying.sharpenJPEG
+        let tianyingControls: [UIControl] = [tianyingIconSize, tianyingSource, tianyingSharpen]
+        tianyingControls.forEach { $0.addTarget(self, action: #selector(tianyingDisplayChanged), for: .valueChanged) }
         MotorcycleProfile.migrateTianyingSettings(in: defaults, to: HeadUnitOutput.tianyingTS150C.rawValue)
         let savedOutput = defaults.object(forKey: "headUnitOutputV2") as? Int
         let previousOutput = defaults.object(forKey: "headUnitOutput") as? Int
@@ -5039,6 +5076,17 @@ extension ReceiverViewController {
     fileprivate func displayPage() -> SettingsPageController {
         page(CWL("画面与布局")) { [unowned self] in
             if let profile = outputMode.motorcycleProfile {
+                if profile == .tianyingTS150C {
+                    return [
+                        SettingsSection(profile.title, footer: motorcycleInstructions(profile), [.info(CWL("仪表画面"), profile.detail)]),
+                        viewAreaSection(),
+                        SettingsSection("天鹰画面", footer: "建议先用大图标和原生画面。精细模式在手机上渲染后缩至仪表尺寸，会增加耗电。若文字边缘有白边，请关闭锐化。", [
+                            .control("CarPlay 图标大小", icon: ("square.grid.2x2.fill", .systemPurple), tianyingIconSize),
+                            .control("源画面", icon: ("rectangle.inset.filled", .systemBlue), tianyingSource),
+                            .control("JPEG 轻度锐化", icon: ("circle.lefthalf.filled", .systemTeal), tianyingSharpen)
+                        ])
+                    ]
+                }
                 let sizeControl = profile == .kove800XTravel24 ? koveIconSizeControl : iconSizeControl
                 return [SettingsSection(outputMode == .nwt150Compatible ? outputMode.title : profile.title, footer: motorcycleInstructions(profile), [.info(CWL("仪表画面"), profile.detail)]),
                     viewAreaSection(),
@@ -5135,10 +5183,19 @@ extension ReceiverViewController {
         outputMode.motorcycleProfile?.motoplaySettingsKey(ssid: ssidField.text ?? "")
     }
 
+    private func marginPlan() -> DisplayPlan {
+        var plan = planDisplay(for: targetScreen)
+        if outputMode == .tianyingTS150C {
+            plan.width = MotorcycleProfile.tianyingTS150C.width
+            plan.height = MotorcycleProfile.tianyingTS150C.height
+        }
+        return plan
+    }
+
     private func viewAreaSection() -> SettingsSection {
         SettingsSection(footer: CWL("只让 CarPlay 画在输出画面的一部分，其余留黑。用于只显示画面一部分的仪表或自定义仪表布局。"), [
             .page(CWL("CarPlay 显示区域"), icon: ("rectangle.inset.filled", .systemGreen), detail: { [unowned self] in
-                let plan = self.planDisplay(for: self.targetScreen)
+                let plan = self.marginPlan()
                 let area = DisplayViewArea.load(output: self.outputMode.rawValue, instrument: self.motoplaySettingsKey)
                 guard !area.isFull else { return CWL("全屏") }
                 let rect = area.rect(width: plan.width, height: plan.height)
@@ -5157,7 +5214,7 @@ extension ReceiverViewController {
         summary.font = .preferredFont(forTextStyle: .footnote)
         summary.textColor = .secondaryLabel
         return page(CWL("CarPlay 显示区域")) { [unowned self] in
-            let plan = self.planDisplay(for: self.targetScreen)
+            let plan = self.marginPlan()
             func refresh() {
                 let rect = DisplayViewArea.load(output: output, instrument: instrument).rect(width: plan.width, height: plan.height)
                 preview.update(width: plan.width, height: plan.height, area: rect)

@@ -561,7 +561,8 @@ final class NativeReceiver {
                     if let display = configuration.tianyingAppDisplay {
                         let run = self.generation
                         self.tianyingTS150C.start(localAddress: configuration.address, targetAddress: address, phone: phone,
-                            appDisplay: display, onState: state, onLog: log, requestKeyframe: keyframe,
+                            appDisplay: display, sharpenJPEG: configuration.tianyingSharpenJPEG,
+                            onState: state, onLog: log, requestKeyframe: keyframe,
                             onReconnected: { [weak self] local in
                                 self?.watchVideoAfterReconnect(.other, address: local, run: run)
                             })

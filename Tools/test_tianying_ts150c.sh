@@ -8,6 +8,8 @@ common=(
   "$root/App/TailingProtocol.swift"
   "$root/App/TailingDisplayProfile.swift"
   "$root/App/Zeeho62MediaSize.swift"
+  "$root/App/DisplayViewArea.swift"
+  "$root/App/TianyingTS150CDisplay.swift"
   "$root/App/TianyingTS150CProtocol.swift"
 )
 "${SWIFTC:-swiftc}" -swift-version 5 "${common[@]}" "$root/Tools/TianyingTS150CProtocolSmoke.swift" -o "$work/protocol"

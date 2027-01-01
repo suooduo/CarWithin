@@ -32,7 +32,7 @@ enum TianyingTS150CInstrumentSmoke {
         }
         print("Tianying TS150C: codec 1, JPEG byte target, delayed source, TCP pull and push, decoded 640x480 JPEG and full-frame edges passed")
         try verifyOutputPipeline(probe: probe, ports: ports, identity: identity, requestedFPS: 0, jpeg: true, preload: true)
-        print("Tianying TS150C: ready source before probe, thin lines, second JPEG pull and fresh JPEG after reconnect passed")
+        print("Tianying TS150C: 1280x960 to 640x480, thin lines, second JPEG pull and fresh JPEG after reconnect passed")
     }
 
     private static func verifyConnectionOrder() throws {
@@ -141,11 +141,12 @@ enum TianyingTS150CInstrumentSmoke {
                 count: CVPixelBufferGetDataSize(image))
             if lines, let base = CVPixelBufferGetBaseAddress(image) {
                 // Two-pixel strokes at native resolution, like small labels on a map.
-                for y in 80..<400 {
+                let scale = width / 640
+                precondition(scale == 1 || scale == 2)
+                for y in (80 * scale)..<(400 * scale) {
                     let row = base.advanced(by: y * CVPixelBufferGetBytesPerRow(image)).assumingMemoryBound(to: UInt32.self)
                     for x in stride(from: 80, to: 280, by: 8) {
-                        row[x] = 0xff101010
-                        row[x + 1] = 0xff101010
+                        for dx in 0..<(2 * scale) { row[x * scale + dx] = 0xff101010 }
                     }
                 }
             }
@@ -491,7 +492,8 @@ enum TianyingTS150CInstrumentSmoke {
                                              preload: Bool = false) throws {
         let source = VideoFixture()
         let nativeJPEG = jpeg && requestedFPS == 0
-        let width = nativeJPEG ? 640 : 320, height = nativeJPEG ? 480 : 240
+        let width = preload ? 1280 : (nativeJPEG ? 640 : 320)
+        let height = preload ? 960 : (nativeJPEG ? 480 : 240)
         try source.prepare(width: width, height: height)
         let input = try source.keyframe(width: width, height: height, shade: jpeg ? 160 : 64, lines: preload)
         let logs = LogFixture()
@@ -506,7 +508,8 @@ enum TianyingTS150CInstrumentSmoke {
         }, loadIdentity: { identity })
         output.start(localAddress: loopback, targetAddress: loopback,
             phone: .init(package: "CarWithin.fixture", versionCode: 1, model: "Fixture", systemVersion: "0"),
-            appDisplay: .init(width: 1179, height: 2556, isForeground: true), onState: { _ in },
+            appDisplay: .init(width: 1179, height: 2556, isForeground: true), sharpenJPEG: jpeg && requestedFPS > 0,
+            onState: { _ in },
             onLog: { logs.append($0) }, requestKeyframe: { logs.append(requestMarker) })
         defer { output.stop() }
         // The iPhone can finish SETUP, or finish both SETUP and TEARDOWN, before P2C connects.

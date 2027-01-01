@@ -65,12 +65,13 @@ final class TianyingTS150COutput {
     }
 
     func start(localAddress: String, targetAddress: String, phone: TianyingTS150CProtocol.Phone,
-               appDisplay: TianyingTS150CProtocol.AppDisplay,
+               appDisplay: TianyingTS150CProtocol.AppDisplay, sharpenJPEG: Bool = false,
                onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
                requestKeyframe: @escaping () -> Void, onReconnected: @escaping (String) -> Void = { _ in }) {
         stop()
         let next = Session(localAddress: localAddress, targetAddress: targetAddress, phone: phone,
-                           appDisplay: appDisplay, locateInstrument: locateInstrument, loadIdentity: loadIdentity,
+                           appDisplay: appDisplay, sharpenJPEG: sharpenJPEG,
+                           locateInstrument: locateInstrument, loadIdentity: loadIdentity,
                            onState: onState, onLog: onLog, requestKeyframe: requestKeyframe, onReconnected: onReconnected)
         session = next
         next.start()
@@ -102,6 +103,7 @@ final class TianyingTS150COutput {
         private let localAddress: String
         private let targetAddress: String
         private let phone: Wire.Phone
+        private let sharpenJPEG: Bool
         private let locateInstrument: LocateInstrument
         private let loadIdentity: () throws -> TailingIdentity
         private let onState: (String) -> Void
@@ -133,7 +135,7 @@ final class TianyingTS150COutput {
         private let canvas = InstrumentVideoCanvas()
 
         init(localAddress: String, targetAddress: String, phone: TianyingTS150CProtocol.Phone,
-             appDisplay: TianyingTS150CProtocol.AppDisplay,
+             appDisplay: TianyingTS150CProtocol.AppDisplay, sharpenJPEG: Bool,
              locateInstrument: @escaping LocateInstrument, loadIdentity: @escaping () throws -> TailingIdentity,
              onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
              requestKeyframe: @escaping () -> Void, onReconnected: @escaping (String) -> Void) {
@@ -141,6 +143,7 @@ final class TianyingTS150COutput {
             self.targetAddress = targetAddress
             self.phone = phone
             self.appDisplay = appDisplay
+            self.sharpenJPEG = sharpenJPEG
             self.locateInstrument = locateInstrument
             self.loadIdentity = loadIdentity
             self.onState = onState
@@ -284,7 +287,7 @@ final class TianyingTS150COutput {
             let firstPullFrameDeadline = mediaReadyAt + Wire.receiveTimeout
             var first = true
             var sentEmptyPushFrame = false
-            let jpeg = media.codec == .jpeg ? JPEGEncoder() : nil
+            let jpeg = media.codec == .jpeg ? JPEGEncoder(sharpen: sharpenJPEG) : nil
             var delivered = 0
             var nextReport = mediaReadyAt + 3
             while active {
@@ -450,22 +453,38 @@ final class TianyingTS150COutput {
             private let canvas = InstrumentVideoCanvas()
             private let context = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
             private let color = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+            private let sharpen: Bool
             private var cached: (frame: Data, decodedAt: TimeInterval)?
             private(set) var quality = 85
             private(set) var format = ""
             private(set) var updated = 0
 
+            init(sharpen: Bool) { self.sharpen = sharpen }
+
+            private func fitted(_ image: CVPixelBuffer, in bounds: CGRect) -> CIImage {
+                let native = CIImage(cvPixelBuffer: image)
+                if native.extent == bounds { return native }
+                // The optional 2x canvas keeps the same layout. Downsample once,
+                // extending edge pixels rather than filtering against a black border.
+                if native.extent.size.width == bounds.width * 2, native.extent.size.height == bounds.height * 2 {
+                    return native.clampedToExtent()
+                        .applyingFilter("CILanczosScaleTransform", parameters: ["inputScale": 0.5, "inputAspectRatio": 1.0])
+                        .cropped(to: bounds)
+                }
+                return canvas.fittedCanvas(image, in: bounds)
+            }
+
             func encode(_ source: DecodedFrame, media: Wire.Media) throws -> (frame: Data, decodedAt: TimeInterval) {
                 if let cached, cached.decodedAt == source.decodedAt { return cached }
                 return try autoreleasepool {
                     let bounds = CGRect(x: 0, y: 0, width: media.width, height: media.height)
-                    let fitted = canvas.fittedCanvas(source.image, in: bounds)
-                    // Render once per source picture. Keep the native canvas and
-                    // enhance luminance edges only, including small map labels.
-                    let sharpened = fitted.clampedToExtent()
-                        .applyingFilter("CISharpenLuminance", parameters: ["inputSharpness": 0.35])
-                        .cropped(to: bounds)
-                    guard let image = context.createCGImage(sharpened, from: bounds, format: .RGBA8, colorSpace: color),
+                    var picture = fitted(source.image, in: bounds)
+                    if sharpen {
+                        picture = picture.clampedToExtent()
+                            .applyingFilter("CISharpenLuminance", parameters: ["inputSharpness": 0.15])
+                            .cropped(to: bounds)
+                    }
+                    guard let image = context.createCGImage(picture, from: bounds, format: .RGBA8, colorSpace: color),
                           let jpeg = media.fitJPEG(startingQuality: quality, encode: { Self.compress(image, quality: $0) }),
                           let sampling = media.baselineSampling(jpeg.data) else {
                         throw TailingError.protocolFailure("天鹰 JPEG 编码失败，请检查协商尺寸和字节上限")

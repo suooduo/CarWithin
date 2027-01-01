@@ -62,6 +62,7 @@ struct ReceiverConfiguration {
     var zxmotoPort: UInt16 = 11111
     var tailingPhoneInfo: TailingPhoneInfo?
     var tianyingAppDisplay: TianyingTS150CProtocol.AppDisplay?
+    var tianyingSharpenJPEG = false
     var carLinkHeadUnitAddress: String?
     // Only a fresh BLE handoff selects the factory head-unit transport.
     var carLinkVehiclePort: UInt16?

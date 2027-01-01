@@ -224,7 +224,7 @@ enum MotorcycleProfile: String, CaseIterable {
         if shouquVideoSize != nil { return CWL("H.264 · 跟随仪表尺寸") }
         if self == .kove650 { return "ITY · H.264 · 1280×640 · 25 FPS" }
         switch transport {
-        case .tianyingTS150C: return CWL("EasyConn / PXC · 640×480 源画面 · JPEG / H.264")
+        case .tianyingTS150C: return CWL("EasyConn / PXC · 仪表 640×480 · JPEG / H.264")
         case .kove800XEY: return "592×800 · H.264 · 30 FPS"
         case .kove450RRH264: return CWL("640×352 · H.264 · 目标 30 FPS · 原厂仪表")
         case .erya: return CWL("Erya · JPEG · 目标 10 FPS · 尺寸由仪表协商")

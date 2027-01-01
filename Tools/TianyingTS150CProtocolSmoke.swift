@@ -10,8 +10,31 @@ enum TianyingTS150CProtocolSmoke {
         try wifiTimeout()
         try appStatus()
         try media()
+        displaySettings()
         reconnect()
         print("Tianying TS150C: clock, control, Wi-Fi timeout, app status, media and bounded retry fixtures passed")
+    }
+
+    private static func displaySettings() {
+        let suite = "carwithin-ts150c-display." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(250, forKey: "widthPhysicalMM")
+        let native = TianyingTS150CDisplay.load(from: defaults)
+        precondition(native.scale == 1 && native.iconWidthMM == 125 && !native.sharpenJPEG)
+        let detail = TianyingTS150CDisplay(iconWidthMM: 200, doubleSource: true, sharpenJPEG: true)
+        detail.save(to: defaults)
+        precondition(TianyingTS150CDisplay.load(from: defaults) == detail)
+        precondition(defaults.integer(forKey: "widthPhysicalMM") == 250)
+        for area in [DisplayViewArea.full, .init(left: 22, right: 18, top: 6, bottom: 10),
+                     .init(left: 511, right: 2, top: 13, bottom: 430)] {
+            precondition(native.sourceArea(area, width: 640, height: 480) == area)
+            let original = area.rect(width: 640, height: 480)
+            let scaled = detail.sourceArea(area, width: 640, height: 480).rect(width: 1280, height: 960)
+            precondition(scaled.x == original.x * 2 && scaled.y == original.y * 2)
+            precondition(scaled.width == original.width * 2 && scaled.height == original.height * 2)
+        }
+        print("Tianying TS150C: independent layout and 2x source margins passed")
     }
 
     private static func clock() throws {
